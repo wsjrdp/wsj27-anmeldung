@@ -1,0 +1,33 @@
+// Our own compose file instead of ../docker-compose.yml: without the docker socket, privileged mode
+// and the second mount, so that wsjrdp_scripts stays hidden in the container.
+{
+	"name": "Hitobito WSJRDP 2027",
+
+	"dockerComposeFile": [
+		"../../docker-compose.yml",
+		"docker-compose.yml"
+	],
+
+	"service": "rails",
+
+	"workspaceFolder": "/usr/src/app",
+
+	// Runs on the host. Without a terminal, the setup script does not ask questions.
+	"initializeCommand": "docker volume create hitobito_bundle && docker volume create hitobito_yarn_cache && bin/setup-wsj27 </dev/null",
+
+	// Installed for the user, because sudo works only with the user id 1000
+	"onCreateCommand": "gem install --user-install --conservative --no-document debug ruby-lsp && rails-entrypoint.sh echo 'Finished initializing!'",
+
+	"remoteEnv": {
+		"PATH": "${containerEnv:PATH}:/home/developer/.local/share/gem/ruby/3.3.0/bin"
+	},
+
+	"customizations": {
+		"vscode": {
+			"extensions": [
+				"shopify.ruby-extensions-pack",
+				"rubocop.vscode-rubocop"
+			]
+		}
+	}
+}

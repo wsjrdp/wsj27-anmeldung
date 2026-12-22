@@ -1,0 +1,14 @@
+services:
+  rails:
+    volumes:
+      - ./docker/rails/.vscode:/usr/src/app/hitobito/.vscode
+    # VS Code starts the setup and the server
+    entrypoint: []
+    command: sleep infinity
+    healthcheck:
+      disable: true
+
+  worker:
+    depends_on:
+      rails:
+        condition: service_started
