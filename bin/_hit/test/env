@@ -38,7 +38,7 @@ psql_sql_cmd() {
 
 hit_checkout() {
   local root here rest
-  root="$HIT_ROOT_DIR"
+  root="$HIT_MAIN_DIR"
   here="$(pwd -P)"
   case "$here" in
     "$root"/worktrees/*)
@@ -65,9 +65,14 @@ if [ "$CHECKOUT" = /usr/src/app ]; then
   TEST_DB_NAME="hitobito_test_$HIT_TEST_ENV"
 else
   TEST_DB_NAME="hitobito_test_$(basename "$CHECKOUT")_$HIT_TEST_ENV"
+  TEST_DB_NAME="${TEST_DB_NAME//[^a-zA-Z0-9_]/_}"
 fi
 
 echo "Starting test env for: $HIT_TEST_ENV in $CHECKOUT ($TEST_DB_NAME)"
+
+# The core specs run without wagons. Bundler would remove the wagon gems from
+# the lockfile of the running app, so give it copies.
+CORE_BUNDLE_SETUP="cp Gemfile /tmp/Gemfile && cp Gemfile.local.lock /tmp/Gemfile.lock"
 
 apply_core_db_migrations() {
   docker compose --project-directory "$HIT_ROOT_DIR" run --rm \
@@ -75,9 +80,10 @@ apply_core_db_migrations() {
     -e RAILS_ENV=test \
     -e RAILS_TEST_DB_NAME=$TEST_DB_NAME \
     -e RAILS_DB_NAME=$TEST_DB_NAME \
+    -e BUNDLE_GEMFILE=/tmp/Gemfile \
     -e SKIP_INIT=1 \
     rails_test \
-    bundle exec "rake db:migrate"
+    bash -c "$CORE_BUNDLE_SETUP && bundle exec rake db:migrate"
 }
 
 # reset/create postgres db
@@ -88,10 +94,22 @@ psql_sql_cmd "CREATE DATABASE $TEST_DB_NAME;"
 if [[ "$HIT_TEST_ENV" == "core" ]]; then
   PREPARE_RAILS_SPEC_CMD="rake db:migrate"
   WORKDIR="$CHECKOUT/hitobito"
+  BUNDLE_SETUP="$CORE_BUNDLE_SETUP"
+  BUNDLE_GEMFILE=/tmp/Gemfile
 else
   apply_core_db_migrations
-  PREPARE_RAILS_SPEC_CMD="cp ../hitobito/${BUNDLE_GEMFILE:-Gemfile}.lock . && (cd ../hitobito && rake wagon:migrate)"
+  # Bundler on linux does not add the gems of macOS to the lockfile, so add
+  # them on the host. Only host-side `bundle exec` needs them.
+  WAGON_DIR="$HIT_MAIN_DIR${CHECKOUT#/usr/src/app}/hitobito_$HIT_TEST_ENV"
+  cp "$WAGON_DIR/../hitobito/Gemfile.local.lock" "$WAGON_DIR/Gemfile.lock"
+  if [ "$(uname -sm)" = "Darwin arm64" ]; then
+    (cd "$WAGON_DIR" && bundle lock --add-platform arm64-darwin aarch64-linux) ||
+      echo "WARNING: arm64-darwin is missing in the Gemfile.lock of the wagon; bundle exec on the host will fail"
+  fi
+  # Runs in the wagon, so the lockfile of the app stays unchanged
+  PREPARE_RAILS_SPEC_CMD="rake app:wagon:migrate"
   WORKDIR="$CHECKOUT/hitobito_$HIT_TEST_ENV"
+  BUNDLE_SETUP=true
   BUNDLE_GEMFILE=Gemfile
 fi
 
@@ -107,4 +125,4 @@ docker compose --project-directory "$HIT_ROOT_DIR" run \
   -e BUNDLE_GEMFILE=$BUNDLE_GEMFILE \
   -e SKIP_INIT=1 \
   rails_test \
-  bash -l -c "/usr/local/bin/bundle exec '$PREPARE_RAILS_SPEC_CMD'; exec bash"
+  bash -l -c "$BUNDLE_SETUP; /usr/local/bin/bundle exec '$PREPARE_RAILS_SPEC_CMD'; exec bash"

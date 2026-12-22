@@ -6,8 +6,9 @@
 # Some tests depend on the ruby version.
 
 # Versioning
+# Bundler and Node.js as in our core, not as upstream
 ARG RUBY_VERSION="3.3"
-ARG BUNDLER_VERSION="4.0.22"
+ARG BUNDLER_VERSION="2.5.22"
 ARG NODEJS_VERSION="16"
 ARG YARN_VERSION="1.22.19"
 ARG TRANSIFEX_VERSION="1.6.4"
@@ -109,6 +110,8 @@ COPY ./rails-entrypoint.sh /usr/local/bin
 COPY ./webpack-entrypoint.sh /usr/local/bin
 
 RUN mkdir /opt/bundle && chmod 777 /opt/bundle
+# RAILS_UID can differ from the user of the image
+RUN mkdir -p /home/developer/.cache/yarn && chmod 777 /home/developer /home/developer/.cache /home/developer/.cache/yarn
 RUN mkdir /seed && chmod 777 /seed
 
 USER $USERNAME

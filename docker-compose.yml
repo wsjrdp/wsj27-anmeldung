@@ -1,10 +1,15 @@
+# The images wsj27-anmeldung/* exist only locally, upstream uses ghcr.io
+# wsjrdp_scripts is hidden from the containers, because it can contain production secrets
+# To change a port on the host, set DEV_*_PORT in .env
+# DEV_CHECKOUT is worktrees/<name> in the environment of a worktree
 services:
   rails: &rails
     build:
       context: ./docker/rails
-    image: ghcr.io/hitobito/development/rails
+    image: wsj27-anmeldung/rails
     restart: unless-stopped
     user: "${RAILS_UID:-1000}"
+    working_dir: /usr/src/app/${DEV_CHECKOUT:+${DEV_CHECKOUT}/}hitobito
     tty: true
     stdin_open: true
     depends_on:
@@ -20,14 +25,16 @@ services:
       BUNDLE_GEMFILE: Gemfile.local
       #SKIP_SEEDS: 1
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${DEV_RAILS_PORT:-3000}:3000"
     volumes:
       - .:/usr/src/app
       - ./docker/empty:/usr/src/app/dumps:ro
+      - ./docker/empty:/usr/src/app/wsjrdp_scripts:ro
       - hitobito_bundle:/opt/bundle
+      # The database contains file paths of production, which start with /app-src
+      - ./${DEV_CHECKOUT:-.}/hitobito_wsjrdp_2027:/app-src/vendor/wagons/hitobito_wsjrdp_2027
       - seed:/seed
       - /tmp/.X11-unix:/tmp/.X11-unix
-      - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
       - ./docker/rails/home/.bashrc:/home/developer/.bashrc
       - ./docker/rails/home/.pryrc:/home/developer/.pryrc
@@ -82,8 +89,8 @@ services:
     volumes:
       - .:/usr/src/app
       - ./docker/empty:/usr/src/app/dumps:ro
+      - ./docker/empty:/usr/src/app/wsjrdp_scripts:ro
       - hitobito_bundle:/opt/bundle
-      - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
       - ./docker/rails/home/.bashrc:/home/developer/.bashrc
       - ./docker/rails/home/.pryrc:/home/developer/.pryrc
@@ -118,13 +125,13 @@ services:
 
   # Dependencies
   mailcatcher:
-    image: ghcr.io/hitobito/development/mailcatcher
+    image: wsj27-anmeldung/mailcatcher
     restart: unless-stopped
     build:
       context: ./docker/mailcatcher
     ports:
-      - "127.0.0.1:1025:1025"
-      - "127.0.0.1:1080:1080"
+      - "127.0.0.1:${DEV_SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${DEV_MAILCATCHER_PORT:-1080}:1080"
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:1080"]
       interval: 5s
@@ -135,7 +142,9 @@ services:
     restart: unless-stopped
     env_file: ./docker/postgres.env
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${DEV_POSTGRES_PORT:-5432}:5432"
+      # Optional second port. Without it, both entries are the same and count as one.
+      - "127.0.0.1:${DEV_POSTGRES_PORT_2:-${DEV_POSTGRES_PORT:-5432}}:5432"
     volumes:
       - ./docker/postgresql-setup.sql:/docker-entrypoint-initdb.d/postgresql-setup.sql:ro
       - ./docker/test-setup-postgresql.sql:/docker-entrypoint-initdb.d/test-setup-postgresql.sql:ro
@@ -150,31 +159,34 @@ services:
   webpack:
     build:
       context: ./docker/rails
-    image: ghcr.io/hitobito/development/rails
+    image: wsj27-anmeldung/rails
     entrypoint: [ "webpack-entrypoint.sh" ]
+    working_dir: /usr/src/app/${DEV_CHECKOUT:+${DEV_CHECKOUT}/}hitobito
     restart: unless-stopped
     env_file: docker/rails/env
     environment:
       WEBPACKER_DEV_SERVER_HOST: webpack
+      # The browser connects to it for the live reload
+      WEBPACKER_DEV_SERVER_PUBLIC: "localhost:${DEV_WEBPACK_PORT:-3035}"
       SKIP_BUNDLE_INSTALL: 1
       BUNDLE_GEMFILE: Gemfile.local
     user: "${RAILS_UID:-1000}"
-    command: /usr/src/app/hitobito/bin/webpack-dev-server
+    command: bin/webpack-dev-server
     ports:
-      - "127.0.0.1:3035:3035"
+      - "127.0.0.1:${DEV_WEBPACK_PORT:-3035}:3035"
     volumes:
       - .:/usr/src/app
       - ./docker/empty:/usr/src/app/dumps:ro
+      - ./docker/empty:/usr/src/app/wsjrdp_scripts:ro
       - hitobito_bundle:/opt/bundle
       - hitobito_yarn_cache:/home/developer/.cache/yarn
     depends_on:
       postgres:
         condition: service_healthy
 
+  # Only the containers use it, so it has no port on the host
   redis:
     image: redis:8-alpine
-    ports:
-      - "6379:6379"
     volumes:
       - redis_data:/data
     env_file: ./docker/redis.env

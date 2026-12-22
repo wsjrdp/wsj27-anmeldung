@@ -10,23 +10,27 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)"
+source "$root/bin/_environment"
+root="$(main_checkout "$root")"
+env_dir="$(environment_dir "$root")"
 here="$(pwd -P)"
 
 case "$here" in
   "$root") workdir="/usr/src/app/hitobito" ;;      # no repo selected, default to the core
+  "$env_dir") workdir="/usr/src/app${here#"$root"}/hitobito" ;;
   "$root"/*) workdir="/usr/src/app${here#"$root"}" ;;
   *) echo "bin/agent must be called from inside $root" >&2; exit 1 ;;
 esac
 
 # Any database counts, because the agent can reach every database on the postgres server.
 # A plain `docker run` on just the seed volume starts much faster than `docker compose run`.
-project="$(docker compose --project-directory "$root" config | sed -n 's/^name: //p')"
+project="$(docker compose --project-directory "$env_dir" config | sed -n 's/^name: //p')"
 seed_volume="$(docker volume ls -q --filter "label=com.docker.compose.project=$project" \
   --filter label=com.docker.compose.volume=seed)"
 dumps=""
 if [ -n "$seed_volume" ]; then
   dumps="$(docker run --rm -v "$seed_volume:/seed:ro" --entrypoint sh \
-    ghcr.io/hitobito/development/rails -c 'cd /seed && ls dump-in-*' 2>/dev/null || true)"
+    wsj27-anmeldung/rails -c 'cd /seed && ls dump-in-*' 2>/dev/null || true)"
 fi
 
 if [ -n "$dumps" ]; then
@@ -55,8 +59,12 @@ if command -v git >/dev/null; then
   done
 fi
 
+# In the environment of a worktree, docker/rails/dev_browser.rb must use the application there
+app_host=()
+[ "$env_dir" = "$root" ] || app_host=(--env DEV_APP_HOST=http://rails:3000)
+
 agent="${1:-claude}"
 shift || true
 
-exec docker compose --project-directory "$root" \
-  run --rm --interactive --tty --workdir "$workdir" agent "$agent" "$@"
+exec docker compose --project-directory "$env_dir" \
+  run --rm --interactive --tty --workdir "$workdir" ${app_host[@]+"${app_host[@]}"} agent "$agent" "$@"

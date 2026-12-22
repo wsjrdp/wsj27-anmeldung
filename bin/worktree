@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 #
-# Create or remove a git worktree of the core, of every wagon and of the development repo, all on
-# the same branch.
+# Create or remove a git worktree of the core, of every wagon, of wsjrdp_scripts and of this repo,
+# all on the same branch.
 #
 #   bin/worktree <name> [branch]     # create
 #   bin/worktree run <name> [port]   # serve this worktree's application on another port
 #   bin/worktree remove <name>       # remove, including the branch
 #
-# The worktrees end up in worktrees/<name>/hitobito* and worktrees/<name>/development, which keeps
+# `run` uses the database server of the main environment. For an environment with containers of its
+# own, use bin/setup-wsj27 --worktree=<name>.
+#
+# The worktrees end up in worktrees/<name>/hitobito* and worktrees/<name>/wsj27-anmeldung, which keeps
 # them inside the directory that is mounted into the containers, and out of the ../hitobito_* glob
 # that Wagonfile uses to find wagons. Works from the host and from inside a container -- see the
 # note on paths below.
@@ -15,26 +18,102 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)"
+source "$root/bin/_environment"
+root="$(main_checkout "$root")"
 
 # Relative to $root, with . for the development repo itself.
 repos() {
   echo .
-  for repo in "$root"/hitobito "$root"/hitobito_*; do
+  for repo in "$root"/hitobito "$root"/hitobito_* "$root"/wsjrdp_scripts; do
     [ -d "$repo/.git" ] && basename "$repo"
   done
 }
 
-checkout_name() { if [ "$1" = . ]; then echo development; else echo "$1"; fi; }
+checkout_name() { if [ "$1" = . ]; then echo wsj27-anmeldung; else echo "$1"; fi; }
 
 # The admin directory git keeps for a worktree, resolved through the worktree's own .git file.
 admin_dir() {
   (cd "$1" && cd "$(sed 's/^gitdir: //' .git)" && pwd)
 }
 
+# False for the rest of an incomplete removal: git does not know this directory anymore
+is_worktree() { [ -f "$1/.git" ] && admin_dir "$1" >/dev/null 2>&1; }
+
+# The Finder of macOS can write a .DS_Store into a directory while it is deleted, so try it again.
+# Never delete a clone, its .git is a directory
+remove_directory() {
+  [ ! -d "$1/.git" ] || return 1
+  for _ in 1 2 3 4 5; do
+    if rm -rf "$1" 2>/dev/null; then return 0; fi
+    sleep 1
+  done
+  rm -rf "$1"
+}
+
+# Remove a directory that is empty except for a .DS_Store
+remove_empty_directory() {
+  for _ in 1 2 3 4 5; do
+    rm -f "$1/.DS_Store"
+    if rmdir "$1" 2>/dev/null; then return 0; fi
+    # Something else is in it
+    [ "$(ls -A "$1")" = .DS_Store ] || return 0
+    sleep 0.2
+  done
+}
+
 # The development database for running this worktree, so it cannot break the main one.
 dev_db() { echo "hitobito_dev_${1//[^a-zA-Z0-9_]/_}"; }
 
 compose() { docker compose --project-directory "$root" "$@"; }
+
+# The environment that bin/setup-wsj27 --worktree created, with containers and volumes of its own
+has_environment() { [ -f "$root/worktrees/$1/docker-compose.yml" ]; }
+
+environment_compose() {
+  local name="$1"
+  shift
+  docker compose --project-directory "$root/worktrees/$name" "$@"
+}
+
+# What `remove` would delete for good
+unsaved_files() {
+  local dest="$root/worktrees/$1"
+  for repo in $(repos); do
+    local checkout="$(checkout_name "$repo")"
+    [ -e "$dest/$checkout" ] || continue
+    if ! is_worktree "$dest/$checkout"; then
+      echo "  $checkout: the rest of an incomplete removal"
+      continue
+    fi
+    # init-local-files.sh generates the two Gemfile.local files, bin/setup-wsj27 the config
+    git -C "$dest/$checkout" status --porcelain |
+      sed -e '/^?? Gemfile\.local$/d' -e '/^?? Gemfile\.local\.lock$/d' \
+        -e '/^?? config-dev\.worktree\.yml$/d' -e '/\.DS_Store$/d' -e "s|^|  $checkout: |"
+  done
+  if is_worktree "$dest/wsjrdp_scripts"; then
+    # Git ignores these, but they are not generated
+    git -C "$dest/wsjrdp_scripts" status --porcelain --ignored -- data 'config-*' '*_local.md' |
+      sed -n -e '/config-dev\.worktree\.yml$/d' -e '/\.DS_Store$/d' -e 's|^!! |  wsjrdp_scripts: !! |p'
+  fi
+}
+
+confirm_remove() {
+  local name="$1" unsaved
+  unsaved="$(unsaved_files "$name")"
+  if [ -n "$unsaved" ]; then
+    echo "Files that are not committed, they will be lost:"
+    echo "$unsaved"
+  fi
+  if has_environment "$name"; then
+    echo "The containers and the database of the environment worktrees/$name will be deleted."
+  elif [ -z "$unsaved" ]; then
+    return 0
+  fi
+  [ -t 0 ] || { echo "Run this command in a terminal to confirm, or add --force." >&2; exit 1; }
+  local answer
+  read -r -p "Remove worktrees/$name? (y = yes, Enter = no) " answer || true
+  [ "$answer" = y ] || exit 1
+}
 
 create() {
   local name="${1:?usage: bin/worktree <name> [branch]}"
@@ -69,22 +148,23 @@ create() {
   done
 
   SKIP_WAGONFILE= BUNDLE_GEMFILE=Gemfile.local "$root/docker/rails/init-local-files.sh" "$dest"
-  if [ -d "$root/hitobito/node_modules" ]; then
+  if [ -d "$root/hitobito/node_modules" ] && [ ! -e "$dest/hitobito/node_modules" ]; then
     echo "copying node_modules"
     cp -a "$root/hitobito/node_modules" "$dest/hitobito/node_modules"
   fi
-  if [ -f "$root/hitobito/jwt_signing_key.pem" ]; then
+  if [ -f "$root/hitobito/jwt_signing_key.pem" ] && [ ! -e "$dest/hitobito/jwt_signing_key.pem" ]; then
     cp "$root/hitobito/jwt_signing_key.pem" "$dest/hitobito/jwt_signing_key.pem"
   fi
 
   cat <<INFO
 
-Done. Next:
-  cd worktrees/$name/hitobito
-  bin/rails db:test:prepare    # once per worktree directory
+Done. Run specs with \`bin/hit test\` in worktrees/$name.
 
 Serve it on its own port, alongside the main instance:
   bin/worktree run $name
+
+Or give it containers and a database server of its own:
+  bin/setup-wsj27 --worktree=$name --dev-env-id=auto
 
 Remove it again with:
   bin/worktree remove $name
@@ -93,9 +173,18 @@ INFO
 
 run() {
   local name="${1:?usage: bin/worktree run <name> [port]}"
-  local port="${2:-3001}"
   local dest="$root/worktrees/$name"
   [ -d "$dest/hitobito" ] || { echo "no worktree at $dest" >&2; exit 1; }
+
+  local main_port
+  main_port="$(sed -n 's/^DEV_RAILS_PORT=//p' "$root/.env" 2>/dev/null | tail -n 1)" || true
+  local port="${2:-$((${main_port:-3000} + 1))}"
+
+  # Both would write to the same tmp, log and packs directories
+  if has_environment "$name" && [ -n "$(environment_compose "$name" ps -q rails)" ]; then
+    echo "worktrees/$name already runs in its own environment. Stop it first: cd worktrees/$name && ../../bin/hit down" >&2
+    exit 1
+  fi
 
   local db
   db="$(dev_db "$name")"
@@ -138,34 +227,71 @@ run() {
     --workdir "$wt" \
     --env "RAILS_DB_NAME=$db" \
     --env "RAILS_ACTIONCABLE_CHANNEL_PREFIX=$db" \
+    --env "RAILS_HOST_NAME=localhost:$port" \
     --env "WEBPACKER_DEV_SERVER_HOST=$webpack_host" \
     --env "WEBPACKER_DEV_SERVER_PUBLIC=localhost:$wport" \
     rails
 }
 
 remove() {
-  local name="${1:?usage: bin/worktree remove <name>}"
+  local name="${1:?usage: bin/worktree remove <name> [--force]}"
   local dest="$root/worktrees/$name"
   [ -d "$dest" ] || { echo "no worktree at $dest" >&2; exit 1; }
+  [ -e "$dest/.git" ] && { echo "$dest is a worktree itself, remove it with: git worktree remove" >&2; exit 1; }
+
+  if has_environment "$name" && ! docker info >/dev/null 2>&1; then
+    echo "worktrees/$name has its own containers. Run this command on the host, with docker running." >&2
+    exit 1
+  fi
+  if has_environment "$name"; then
+    # `docker compose down` does not stop these, for example an agent or a test shell
+    local project running
+    project="$(environment_compose "$name" config | sed -n 's/^name: //p')"
+    running="$(docker ps --format '  {{.Names}}' --filter "label=com.docker.compose.project=$project" \
+      --filter label=com.docker.compose.oneoff=True)"
+    if [ -n "$running" ]; then
+      echo "These containers still run, stop them first:" >&2
+      echo "$running" >&2
+      exit 1
+    fi
+  fi
+  [ "${2:-}" = --force ] || confirm_remove "$name"
+  if has_environment "$name"; then
+    environment_compose "$name" down --volumes --remove-orphans
+  fi
+  rm -f "$dest/docker-compose.yml" "$dest/.env" "$dest/.envrc" "$dest/.venv"
 
   for repo in $(repos); do
     local checkout="$(checkout_name "$repo")"
     local target="$dest/$checkout"
     [ -e "$target" ] || continue
-    local branch="$(git -C "$target" rev-parse --abbrev-ref HEAD)"
-    # `git worktree remove` on git < 2.48 insists on an absolute gitdir, so put back the one for
-    # this side just long enough for it to run.
-    echo "$target/.git" > "$(admin_dir "$target")/gitdir"
-    git -C "$root/$repo" worktree remove --force "$target"
+    local branch="$name"
+    if is_worktree "$target"; then
+      branch="$(git -C "$target" rev-parse --abbrev-ref HEAD)"
+      local admin="$(admin_dir "$target")"
+      # `git worktree remove` on git < 2.48 insists on an absolute gitdir, so put back the one for
+      # this side just long enough for it to run.
+      echo "$target/.git" > "$admin/gitdir"
+      find "$target" -name .DS_Store -type f -delete 2>/dev/null || true
+      # If git cannot delete all files, it still forgets the worktree. Otherwise it refused, for
+      # example because the worktree is locked
+      local output
+      if ! output="$(git -C "$root/$repo" worktree remove --force "$target" 2>&1)" && [ -d "$admin" ]; then
+        echo "$output" >&2
+        continue
+      fi
+    fi
+    if [ -e "$target" ] && ! remove_directory "$target"; then continue; fi
 
+    git -C "$root/$repo" show-ref --quiet --verify "refs/heads/$branch" || continue
     if ! git -C "$root/$repo" branch -d "$branch" >/dev/null 2>&1; then
       echo "kept branch $branch in $checkout: it has unmerged commits"
       echo "  delete it with: git -C $repo branch -D $branch"
     fi
   done
 
-  rmdir "$dest" 2>/dev/null || true
-  rmdir "$root/worktrees" 2>/dev/null || true
+  remove_empty_directory "$dest"
+  remove_empty_directory "$root/worktrees"
 
   local db
   db="$(dev_db "$name")"
@@ -174,6 +300,11 @@ remove() {
     compose run --rm --no-deps -T --entrypoint bash rails \
       -c "rm -f '/seed/done-$db' '/seed/dump-in-$db'" >/dev/null 2>&1 || true
   fi
+  if [ -d "$dest" ]; then
+    echo "worktrees/$name is not completely removed, these files are left:" >&2
+    ls -A "$dest" >&2
+    exit 1
+  fi
   echo "removed worktrees/$name"
 }
 
@@ -181,7 +312,7 @@ case "${1:-}" in
   run) shift; run "$@";;
   remove) shift; remove "$@";;
   "" | -h | --help)
-    echo "usage: bin/worktree <name> [branch] | bin/worktree run <name> [port] | bin/worktree remove <name>"
+    echo "usage: bin/worktree <name> [branch] | bin/worktree run <name> [port] | bin/worktree remove <name> [--force]"
     exit 1;;
   *) create "$@";;
 esac

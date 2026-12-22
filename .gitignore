@@ -17,3 +17,13 @@
 /hitobito_*
 /ose_composition_*
 /worktrees
+/wsjrdp_scripts
+/.env
+/.envrc.local
+/.venv
+.DS_Store
+
+# Ruby tools on the host, see doc/emacs in the wagon
+/.ruby-lsp
+/Gemfile
+/Gemfile.lock

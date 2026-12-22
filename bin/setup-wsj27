@@ -1,0 +1,1147 @@
+#!/bin/sh
+#
+# Clone our fork of hitobito core, our wagon and wsjrdp_scripts into a fresh checkout and activate the
+# local dev overrides. Add the remote "upstream" to this repository and to the core. Write RAILS_UID
+# to .env, where docker compose reads it. Then build the docker images.
+#
+#   bin/setup-wsj27 [--dev-env-id <0 to 6, or auto>] [--pull] [--no-cache] [--no-build] [--start]
+#   bin/setup-wsj27 --worktree <name> --dev-env-id <1 to 6, or auto> [--start]
+#
+# The second form creates an environment with its own containers and database in worktrees/<name>.
+# It uses bin/worktree for the git worktrees and copies the database of the main environment.
+#
+# Up to 7 environments can run at the same time. Their number is DEV_ENV_ID in .env, 0 is the main
+# one. All ports are increased by DEV_PORT_OFFSET, that is the number * 10000. With --port-offset, you
+# can use another offset. Then the environment has no number.
+#
+# --login-person <id> and --impersonate-delay <milliseconds> change the settings of the local dev
+# overrides, also in an existing file.
+#
+# .core-comitish contains the tag, branch or commit of the core.
+#
+# You can run it again: it does not change an existing checkout, it only compares it with the
+# expected version. Then it shows the local dev overrides and asks which ones to activate. Without a
+# terminal it only shows them. It creates their settings file if it does not exist.
+#
+# The repositories are cloned over SSH if this one was, otherwise over HTTPS. Set CORE_URL, WAGON_URL
+# or SCRIPTS_URL to use another address.
+#
+# The script pulls a base image only if it is missing. Without docker it skips the images. At the end
+# it reports if the development database exists. For this, it can start postgres for a moment.
+#
+# It writes the ports of the environment to config-dev.worktree.yml of the scripts. It creates their
+# Python environment with uv. Without uv or with an old version, it skips this step.
+#
+# With direnv, the script allows .envrc, but only if it is the committed version.
+#
+# POSIX sh only, so that it runs on Linux, macOS and WSL2 without other tools than git and docker.
+
+set -eu
+
+UPSTREAM_URL=https://github.com/hitobito/development.git
+CORE_UPSTREAM_URL=https://github.com/hitobito/hitobito.git
+WAGON=hitobito_wsjrdp_2027
+WAGON_COMITISH=main
+SCRIPTS=wsjrdp_scripts
+SCRIPTS_COMITISH=main
+MAIN_WAGON=$WAGON
+IMAGE_PREFIX=wsj27-anmeldung
+BUILT_IMAGES="rails mailcatcher"
+EXTERNAL_VOLUMES="hitobito_bundle hitobito_yarn_cache"
+DEV_DATABASE=hitobito_development
+# The first version that follows a .venv file (PEP 832)
+UV_MIN_VERSION=0.13.17
+# The highest port is 65535, so there is no environment 7
+MAX_ENV_ID=6
+
+usage() {
+  cat <<EOF
+Usage: bin/setup-wsj27 [options]
+
+Clones the core, the wagon and the scripts, activates the local dev overrides
+and builds the docker images. You can run it again at any time.
+
+  --worktree <name>
+              create git worktrees of all repositories in worktrees/<name>, on
+              the branch <name>, with containers and a database of their own.
+              The database is a copy of the main one. With --no-build, it gets
+              the seed data. Needs --dev-env-id the first time
+  --dev-env-id <number>
+              the number of the environment, 0 to 6. Writes it to .env, with
+              all ports increased by the number * 10000. With "auto", an
+              environment keeps its number, a new one gets the first free one.
+              0 is only for the main environment, not for --worktree
+  --port-offset <number>
+              the same, but with the offset, 0 to 60000 or "auto". If it is not
+              a multiple of 10000, the environment has no number
+  --login-person <id>
+              act as this person without a login
+  --impersonate-delay <milliseconds>
+              the wait for the impersonation button, 0 for no wait
+  --pull      get newer base images before the build
+  --no-cache  build all steps again, for example to get newer packages
+  --no-build  do not use docker
+  --start     start the app at the end, like bin/hit up
+  -h, --help  show this help
+EOF
+}
+
+terminal=no
+if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then terminal=yes; fi
+
+red='' green='' yellow='' blue='' bold='' reset=''
+if [ $terminal = yes ] && [ -z "${NO_COLOR:-}" ]; then
+  escape=$(printf '\033')
+  red="$escape[31m" green="$escape[32m" yellow="$escape[33m" blue="$escape[34m"
+  bold="$escape[1m" reset="$escape[0m"
+fi
+
+# colored <word>, pads it to the width of the first column
+colored() {
+  case "$1" in
+    OK | on) color=$green ;;
+    DIFF | SKIP | other) color=$yellow ;;
+    ADD | CLONE | PULL | BUILD) color=$blue ;;
+    *) color='' ;;
+  esac
+  printf '%s%-5s%s' "$color" "$1" "$reset"
+}
+
+# report <word> <message>
+report() {
+  printf '%s %s\n' "$(colored "$1")" "$2"
+}
+
+help_shown=no
+show_help_hint() {
+  [ $help_shown = no ] || return 0
+  help_shown=yes
+  echo "For an overview of the options, run: bin/setup-wsj27 --help"
+}
+
+fail() {
+  show_help_hint >&2
+  echo "${red}ERROR${reset} $*" >&2
+  exit 1
+}
+
+# add_upstream <directory> <url>
+add_upstream() {
+  if [ "$1" = . ]; then name="remote upstream"; else name="remote upstream of $1"; fi
+  if ! actual=$(git -C "$1" config --get remote.upstream.url); then
+    git -C "$1" remote add upstream "$2"
+    report ADD "$name $2"
+  elif [ "$actual" = "$2" ]; then
+    report OK "$name is $actual"
+  else
+    report DIFF "$name is $actual, expected $2"
+  fi
+}
+
+# The value of a variable in $env_file, empty if it is not set
+env_value() {
+  [ ! -e "$env_file" ] || sed -n "s/^$1=//p" "$env_file" | tail -n 1 | tr -d "\"' \r"
+}
+
+# set_env <name=value...>, adds missing variables to $env_file and asks before it changes others
+set_env() {
+  different=
+  for setting in "$@"; do
+    name=${setting%%=*}
+    expected=${setting#*=}
+    actual=$(env_value "$name")
+    if [ -z "$actual" ]; then
+      # The last line can be without a line break
+      if [ -s "$env_file" ] && [ -n "$(tail -c 1 "$env_file")" ]; then echo >>"$env_file"; fi
+      echo "$setting" >>"$env_file"
+      report ADD "$setting in $env_file"
+    elif [ "$actual" = "$expected" ]; then
+      report OK "$name in $env_file is $actual"
+    else
+      report DIFF "$name in $env_file is $actual, expected $expected"
+      different="$different $setting"
+    fi
+  done
+
+  if [ -z "$different" ] || [ ! -t 0 ]; then return 0; fi
+  ask "Overwrite the different values? (y = yes, Enter = keep)" yn
+  [ "$answer" = y ] || return 0
+  for setting in $different; do
+    content=$(sed "s/^${setting%%=*}=.*/$setting/" "$env_file")
+    printf '%s\n' "$content" >"$env_file"
+    report OK "${setting%%=*} in $env_file is now ${setting#*=}"
+  done
+}
+
+# Lines like DEV_RAILS_PORT=13000: the default ports of docker-compose.yml plus the offset
+ports_with_offset() {
+  sed -n 's/.*\${\(DEV_[A-Z_]*_PORT\):-\([0-9][0-9]*\)}.*/\1 \2/p' docker-compose.yml | sort -u |
+    while read -r name port; do
+      echo "$name=$((port + $1))"
+    done
+}
+
+# env_id <offset>, the number of the environment, empty if the offset is not a multiple of 10000
+env_id() {
+  case "$1" in
+    0 | [1-$MAX_ENV_ID]0000) echo "${1%0000}" ;;
+  esac
+}
+
+# The offset of the ports in $env_file, empty if it is not known
+current_offset() {
+  id=$(env_value DEV_ENV_ID)
+  offset=$(env_value DEV_PORT_OFFSET)
+  case "$id" in
+    "") ;;
+    [0-$MAX_ENV_ID]) offset=$((id * 10000)) ;;
+    *) fail "DEV_ENV_ID in $env_file is $id, expected 0 to $MAX_ENV_ID" ;;
+  esac
+  rails_port=$(env_value DEV_RAILS_PORT)
+  if [ -z "$offset" ] && [ -n "$rails_port" ]; then
+    offset=$((rails_port - $(ports_with_offset 0 | sed -n 's/^DEV_RAILS_PORT=//p')))
+    # It can also be a single port that somebody changed
+    if [ -z "$(env_id "$offset")" ]; then
+      for setting in $(ports_with_offset "$offset"); do
+        grep -qxF "$setting" "$env_file" || offset=
+      done
+    fi
+  fi
+  echo "$offset"
+}
+
+# other_environments <offset or port>, the offsets or the ports of the other environments of this
+# checkout
+other_environments() (
+  own=$env_file
+  for env_file in .env worktrees/*/.env; do
+    [ "$env_file" != "$own" ] || continue
+    if [ "$1" = port ]; then
+      [ ! -e "$env_file" ] || sed -n 's/^DEV_[A-Z_]*_PORT=//p' "$env_file"
+      continue
+    fi
+    if [ -e "$env_file" ]; then offset=$(current_offset); else offset=; fi
+    if [ -z "$offset" ] && [ "$env_file" = .env ]; then offset=0; fi
+    [ -z "$offset" ] || echo "$offset"
+  done
+)
+
+# The ports in use on this computer, and those of all containers, also of stopped ones
+ports_in_use() {
+  { ss -Hltn || netstat -an | grep LISTEN; } 2>/dev/null | awk '{ sub(/.*[.:]/, "", $4); print $4 }'
+  # shellcheck disable=SC2046 # one argument for each line
+  docker inspect -f '{{range .HostConfig.PortBindings}}{{range .}}{{println .HostPort}}{{end}}{{end}}' \
+    $(docker ps -aq 2>/dev/null) 2>/dev/null || :
+}
+
+# The first multiple of 10000 that no other environment and no other program uses. 0 is never for a
+# worktree
+free_offset() {
+  taken=$(other_environments offset)
+  busy=$(other_environments port; ports_in_use)
+  if [ -n "$worktree" ]; then id=1; else id=0; fi
+  while [ $id -le $MAX_ENV_ID ]; do
+    offset=$((id * 10000))
+    ports=$(ports_with_offset $offset | sed 's/.*=//')
+    if ! echo "$taken" | grep -qx "$offset" && ! echo "$busy" | grep -qxF "$ports"; then
+      echo $offset
+      return
+    fi
+    id=$((id + 1))
+  done
+  fail "no free environment, the numbers up to $MAX_ENV_ID or their ports are in use." \
+    "To see them, run: grep DEV_PORT_OFFSET= .env worktrees/*/.env"
+}
+
+# Write the number of the environment, the offset and the ports to $env_file
+set_ports() {
+  current=$(current_offset)
+  case "$requested_offset" in
+    "") new_offset=${current:-0} ;;
+    auto)
+      new_offset=$current
+      if [ -z "$(env_id "$current")" ]; then new_offset=$(free_offset); fi
+      ;;
+    *) new_offset=$requested_offset ;;
+  esac
+  number=$(env_id "$new_offset")
+  if [ -n "$worktree" ] && [ "$new_offset" = 0 ]; then
+    fail "0 is the main environment. Use --worktree with --dev-env-id=auto"
+  fi
+  if [ "$new_offset" != "$current" ] && [ -n "$requested_offset" ]; then
+    if other_environments offset | grep -qx "$new_offset"; then
+      fail "another environment already has the port offset $new_offset${number:+ (number $number)}." \
+        "Use --dev-env-id=auto"
+    fi
+    if [ -n "$(env_value DEV_ENV_ID)$(env_value DEV_PORT_OFFSET)$(env_value DEV_RAILS_PORT)" ]; then
+      [ -t 0 ] || fail "$env_file has other ports than the offset $new_offset. Run this in a terminal to change them"
+      ask "Change $env_file to the port offset $new_offset? (y = yes, Enter = stop)" yn
+      [ "$answer" = y ] || exit 1
+      content=$(sed '/^DEV_ENV_ID=/d; /^DEV_PORT_OFFSET=/d; /^DEV_[A-Z_]*_PORT=/d' "$env_file")
+      printf '%s\n' "$content" >"$env_file"
+    fi
+  fi
+
+  ports=
+  [ -z "$requested_offset" ] || ports=$(ports_with_offset "$new_offset")
+  # shellcheck disable=SC2086 # one argument for each line
+  set_env ${number:+"DEV_ENV_ID=$number"} "DEV_PORT_OFFSET=$new_offset" $ports
+  if [ -z "$number" ]; then
+    report SKIP "DEV_ENV_ID: the port offset $new_offset is not a multiple of 10000, so this environment has no number"
+  fi
+}
+
+# Scripts that run at the same time must not get the same number
+lock_env_ids() {
+  lock=worktrees/.dev-env-id.lock
+  mkdir -p worktrees
+  tries=0
+  until mkdir "$lock" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ $tries -lt 30 ] || fail "$lock exists. If no other bin/setup-wsj27 runs, delete it"
+    sleep 1
+  done
+  # After an error, the directory of the worktree is still empty
+  trap 'rmdir "$lock" "$directory" 2>/dev/null || :' EXIT
+  trap 'exit 130' INT TERM HUP
+}
+
+unlock_env_ids() {
+  rmdir "$lock"
+  trap - EXIT INT TERM HUP
+}
+
+# fetch_repository <url> <tag, branch or commit> <directory> [<url of upstream>]
+fetch_repository() {
+  # `git clone --branch` does not accept a commit
+  LC_ALL=C git clone --progress --no-checkout "$1" "$3" || return 1
+  # A fork does not get the tags of its upstream
+  if [ -n "${4:-}" ] && ! commit_of "$3" "$2"; then
+    LC_ALL=C git -C "$3" fetch --progress "$4" "+refs/tags/*:refs/tags/*" || return 1
+  fi
+  LC_ALL=C git -C "$3" -c advice.detachedHead=false checkout --progress "$2" --
+}
+
+# The last progress of a command in its log: of git, of a build, or of a pull
+progress_of() {
+  tail -n 200 "$1" | tr '\r' '\n' | sed -n \
+    -e 's/^\(remote: \)*\([A-Z][a-z]*\) [a-z]*: *\([0-9]*%\).*/\2 \3/p' \
+    -e 's/^#[0-9]* \[\([^]]*[0-9]\/[0-9]*\)\].*/\1/p' \
+    -e 's/^[0-9a-f]*: \(Pull complete\|Download complete\|Pulling fs layer\)$/\1/p' | tail -n 1
+}
+
+# run_quietly <word> <message> <command...>, shows the output of the command only after an error
+run_quietly() {
+  line="$(colored "$1") $2"
+  shift 2
+  log=$(git rev-parse --git-dir)/setup-wsj27.log
+  [ $terminal = no ] || printf '%s' "$line"
+
+  "$@" >"$log" 2>&1 </dev/null &
+  pid=$!
+  trap 'kill "$pid" 2>/dev/null || :; rm -f "$log"; echo; exit 130' INT TERM HUP
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ $terminal = yes ]; then
+      progress=$(progress_of "$log")
+      [ -z "$progress" ] || printf '\r%s %s\033[K' "$line" "$progress"
+    fi
+    sleep 1
+  done
+  status=0
+  wait "$pid" || status=$?
+  trap - INT TERM HUP
+
+  [ $terminal = no ] || printf '\r\033[K'
+  if [ $status -ne 0 ]; then
+    echo "$line ${red}failed${reset}"
+    tr '\r' '\n' <"$log" | grep -v '^[^#]*[0-9]%' | tail -n 40 >&2 || :
+    rm -f "$log"
+    exit 1
+  fi
+  rm -f "$log"
+  echo "$line ${green}done${reset}"
+}
+
+# clone <url> <tag, branch or commit> <directory> [<url of upstream>]
+clone() {
+  # Docker creates missing directories of mounts, on Linux as root
+  if [ -d "$3" ] && [ ! -w "$3" ]; then
+    rmdir "$3" || fail "$3 is not writable"
+  fi
+  run_quietly CLONE "$3 ($2)" fetch_repository "$@"
+}
+
+# The commit of a tag, branch or commit, also of a branch that exists only on the remote
+commit_of() {
+  git -C "$1" rev-parse --quiet --verify "$2^{commit}" ||
+    git -C "$1" rev-parse --quiet --verify "origin/$2^{commit}"
+}
+
+# compare <tag, branch or commit> <directory>
+compare() {
+  actual=$(git -C "$2" symbolic-ref --quiet --short HEAD || git -C "$2" describe --tags --always)
+  if ! expected_commit=$(commit_of "$2" "$1"); then
+    report DIFF "$2 is at $actual, expected $1 (unknown there, run: git -C $2 fetch --all --tags)"
+  elif [ "$actual" = "$1" ]; then
+    report OK "$2 is at $actual"
+  elif [ "$(commit_of "$2" HEAD)" = "$expected_commit" ]; then
+    report OK "$2 is at $actual, the same commit as $1"
+  else
+    report DIFF "$2 is at $actual, expected $1 (to change it, run: git -C $2 checkout $1)"
+  fi
+}
+
+# compare_branch <branch> <directory>, accepts also a branch that starts from the expected one
+compare_branch() {
+  if actual=$(git -C "$2" symbolic-ref --quiet --short HEAD) && [ "$actual" != "$1" ] &&
+    base=$(commit_of "$2" "$1") && git -C "$2" merge-base "$base" HEAD >/dev/null; then
+    ahead=$(git -C "$2" rev-list --count "$base..HEAD")
+    behind=$(git -C "$2" rev-list --count "HEAD..$base")
+    report OK "$2 is at $actual, based on $1 ($ahead ahead, $behind behind)"
+  else
+    compare "$1" "$2"
+  fi
+}
+
+# Where Rails loads an override from
+override_link() {
+  case "$1" in
+    *.rake) echo "$WAGON/lib/tasks/$1" ;;
+    *) echo "$WAGON/config/initializers/$1" ;;
+  esac
+}
+
+# on, off, or other if something else is at the place of the symlink
+override_state() {
+  link=$(override_link "$1")
+  if [ -L "$link" ] && [ "$(readlink "$link")" = "../../dev-only-overrides/$1" ]; then
+    echo on
+  elif [ -L "$link" ] || [ -e "$link" ]; then
+    echo other
+  else
+    echo off
+  fi
+}
+
+# The overrides for this system
+overrides() {
+  for path in "$WAGON"/dev-only-overrides/*.rb "$WAGON"/dev-only-overrides/*.rake; do
+    [ -e "$path" ] || continue
+    case "$path" in
+      *_macos.*) [ "$(uname -s)" = Darwin ] || continue ;;
+    esac
+    echo "${path##*/}"
+  done
+}
+
+show_overrides() {
+  echo "${bold}Local dev overrides:${reset}"
+  for name in $(overrides); do
+    printf '  %s %s\n' "$(colored "$(override_state "$name")")" "$name"
+    description=$WAGON/dev-only-overrides/$name.txt
+    [ ! -e "$description" ] || sed 's/^/        /' "$description"
+  done
+}
+
+# set_override <name> <on or off>
+set_override() {
+  state=$(override_state "$1")
+  link=$(override_link "$1")
+  if [ "$state" = "$2" ]; then
+    return 0
+  elif [ "$state" = other ]; then
+    echo "  $(colored SKIP) $1: $link is not our symlink"
+  elif [ "$2" = on ]; then
+    ln -s "../../dev-only-overrides/$1" "$link"
+  else
+    rm "$link"
+  fi
+}
+
+# ask <question> <allowed answers>, sets $answer. Enter and the end of the input give an empty answer.
+ask() {
+  while :; do
+    printf '%s%s%s ' "$bold" "$1" "$reset"
+    answer=
+    read -r answer || { answer=; echo; }
+    case "$answer" in
+      "" | [$2]) return 0 ;;
+    esac
+    echo "  Please answer with one of: $2, or press Enter"
+  done
+}
+
+select_overrides() {
+  for name in $(overrides); do
+    ask "  $name is $(override_state "$name") (y = on, n = off, Enter = keep)" yn
+    case "$answer" in
+      y) set_override "$name" on ;;
+      n) set_override "$name" off ;;
+    esac
+  done
+}
+
+activate_all_overrides() {
+  for name in $(overrides); do
+    set_override "$name" on
+  done
+}
+
+ask_for_overrides() {
+  before=$(show_overrides)
+  echo "$before"
+  [ -t 0 ] || return 0
+  ask "Change them? (a = activate all, s = select one by one, Enter = keep)" as
+  case "$answer" in
+    a) activate_all_overrides ;;
+    s) select_overrides ;;
+  esac
+  if [ "$(show_overrides)" != "$before" ]; then
+    show_overrides
+    echo "If the app is running, restart it: docker compose restart rails worker"
+  fi
+}
+
+# The images in the FROM lines of our Dockerfiles, and the images that compose uses unchanged
+base_images() {
+  for name in $BUILT_IMAGES; do
+    ruby_version=$(sed -n 's/^ARG RUBY_VERSION="\(.*\)"$/\1/p' "docker/$name/Dockerfile")
+    sed -n "s/^FROM \([^ ]*\).*/\1/p" "docker/$name/Dockerfile" |
+      sed "s/\${RUBY_VERSION}/$ruby_version/"
+  done
+  docker compose config --images | grep -v "^$IMAGE_PREFIX/"
+}
+
+# Without a local copy of the base image, each build asks the registry and can get a newer one
+pull_base_images() {
+  images=$(base_images | sort -u)
+  for image in $images; do
+    if [ $pull = no ] && docker image inspect "$image" >/dev/null 2>&1; then
+      report OK "image $image exists"
+    else
+      run_quietly PULL "$image" docker pull "$image"
+    fi
+  done
+}
+
+create_volumes() {
+  for volume in $EXTERNAL_VOLUMES; do
+    if docker volume inspect "$volume" >/dev/null 2>&1; then
+      report OK "volume $volume exists"
+    else
+      docker volume create "$volume" >/dev/null
+      report ADD "volume $volume"
+    fi
+  done
+}
+
+build_images() {
+  for name in $BUILT_IMAGES; do
+    if [ $cache = yes ]; then
+      run_quietly BUILD "$IMAGE_PREFIX/$name" docker compose build "$name"
+    else
+      run_quietly BUILD "$IMAGE_PREFIX/$name" docker compose build --no-cache "$name"
+    fi
+  done
+}
+
+# yaml_value <file> <key> <default>
+yaml_value() {
+  value=$(sed -n "s/^ *$2: *\([^ #]*\).*/\1/p" "$1" | tail -n 1)
+  echo "${value:-$3}"
+}
+
+# set_dev_setting <section> <key> <number>, changes $settings and keeps everything else in it
+set_dev_setting() {
+  [ "$(yaml_value "$settings" "$2" "")" != "$3" ] || return 0
+  content=$(awk -v section="$1" -v key="$2" -v number="$3" '
+    { line[NR] = $0 }
+    $0 ~ "^ +" key ":" { key_line = NR }
+    $0 ~ "^ +" section ":[ ]*(#.*)?$" { section_line = NR }
+    /^dev_only:[ ]*(#.*)?$/ { top_line = NR }
+    # The indentation of the existing sections
+    top_line && !indent && /^ +[a-z]/ { match($0, /^ +/); indent = substr($0, 1, RLENGTH) }
+    /^(\{|dev_only:[ ]*[^# ])/ { inline = 1 }
+    END {
+      if (!indent) indent = "  "
+      setting = indent indent key ": " number
+      if (inline) exit 1
+      for (i = 1; i <= NR; i++) {
+        if (i == key_line) sub(key ":[ ]*[^ #]*", key ": " number, line[i])
+        print line[i]
+        if (key_line) continue
+        if (i == section_line) print setting
+        else if (!section_line && i == top_line) print indent section ":\n" setting
+      }
+      if (!key_line && !section_line && !top_line) print "dev_only:\n" indent section ":\n" setting
+    }' "$settings") || fail "$settings has an unknown format. Set $2 there yourself"
+  printf '%s\n' "$content" >"$settings"
+  report ADD "$2: $3 in $settings"
+}
+
+# The overrides read this file. The new file contains their default values
+set_up_dev_settings() {
+  settings=$WAGON/config/dev_only_settings.local.yml
+  echo
+  write_file "$settings" <<EOF
+# Settings of the local dev overrides, see dev-only-overrides/. Git ignores this file.
+# After a change, run: docker compose restart rails worker
+dev_only:
+  login_bypass:
+    # You act as this person if you are not signed in
+    current_user_person_id: 1
+  impersonate_delay:
+    # The wait for the impersonation button
+    milliseconds: 1000
+EOF
+  [ -z "$login_person" ] || set_dev_setting login_bypass current_user_person_id "$login_person"
+  [ -z "$impersonate_delay" ] || set_dev_setting impersonate_delay milliseconds "$impersonate_delay"
+  echo "        login bypass: person $(yaml_value "$settings" current_user_person_id 1)"
+  echo "        impersonation button: $(yaml_value "$settings" milliseconds 1000) ms"
+}
+
+# write_file <file>, writes the input to the file, but keeps an existing file
+write_file() {
+  if [ -e "$1" ]; then
+    report OK "$1 exists"
+  else
+    cat >"$1"
+    report ADD "$1"
+  fi
+}
+
+create_worktrees() {
+  for checkout in hitobito "$MAIN_WAGON" "$SCRIPTS" wsj27-anmeldung; do
+    if [ ! -e "$directory/$checkout" ]; then missing=yes; fi
+  done
+  if [ "${missing:-no}" = yes ]; then
+    run_quietly ADD "git worktrees in $directory" bin/worktree "$worktree"
+  else
+    report OK "git worktrees in $directory exist"
+  fi
+}
+
+# With these files, docker compose finds the environment from each directory in worktrees/<name>
+write_compose_files() {
+  write_file "$directory/docker-compose.yml" <<EOF
+# Written by bin/setup-wsj27. The differences to the main environment are in .env
+include:
+  - path: ../../docker-compose.yml
+    project_directory: ../..
+    env_file: .env
+EOF
+  # This directory has a docker-compose.yml of its own. Without .env, its project name would be the
+  # one of the main environment
+  write_file "$directory/wsj27-anmeldung/.env" <<EOF
+COMPOSE_FILE=../docker-compose.yml
+COMPOSE_PROJECT_NAME=$project
+EOF
+}
+
+# direnv_state <directory>, the state of its .envrc
+direnv_state() {
+  case "$(cd "$1" && direnv status 2>/dev/null | sed -n 's/^Found RC allowed //p')" in
+    0 | true) echo allowed ;;
+    2) echo denied ;;
+    *) echo new ;;
+  esac
+}
+
+# Allow .envrc in the root for direnv. It runs as code, so allow only the committed version
+allow_root_envrc() {
+  command -v direnv >/dev/null 2>&1 || return 0
+  [ -e .envrc ] || return 0
+  case "$(direnv_state .)" in
+    allowed)
+      report OK ".envrc is already allowed for direnv"
+      return
+      ;;
+    denied)
+      report SKIP ".envrc is denied for direnv. To allow it, run: direnv allow"
+      return
+      ;;
+  esac
+  if git show HEAD:.envrc 2>/dev/null | cmp -s - .envrc; then
+    direnv allow .
+    report ADD ".envrc is now allowed for direnv"
+  else
+    report SKIP ".envrc is not the committed version. Check it, then run: direnv allow"
+  fi
+}
+
+# port <variable>, from .env or the default in docker-compose.yml
+port() {
+  value=$(env_value "$1")
+  [ -n "$value" ] || value=$(ports_with_offset 0 | sed -n "s/^$1=//p")
+  echo "$value"
+}
+
+# write_scripts_config <directory of the scripts> <host of the app>. The file always follows .env, so
+# an old version is replaced
+write_scripts_config() {
+  [ -e "$1/.git" ] || return 0
+  config=$1/config-dev.worktree.yml
+  content="# Written by bin/setup-wsj27 on each run. Put your own values into config-dev.local.yml
+db_port: $(port DEV_POSTGRES_PORT)
+smtp_port: $(port DEV_SMTP_PORT)
+hitobito_url: http://$2:$(port DEV_RAILS_PORT)"
+  if [ ! -e "$config" ]; then
+    state="ADD $config"
+  elif [ "$(cat "$config")" = "$content" ]; then
+    state="OK $config fits to $env_file"
+  else
+    state="ADD $config, updated from $env_file"
+  fi
+  printf '%s\n' "$content" >"$config"
+  report "${state%% *}" "${state#* }"
+}
+
+# version_at_least <version> <minimum>
+version_at_least() {
+  awk -v version="$1" -v minimum="$2" 'BEGIN {
+    split(version, v, "."); split(minimum, m, ".")
+    for (i = 1; i <= 3; i++) if (v[i] + 0 != m[i] + 0) exit (v[i] + 0 < m[i] + 0)
+  }'
+}
+
+# sync_venv <directory of the scripts> <options for uv sync...>
+sync_venv() (
+  unset VIRTUAL_ENV UV_PROJECT_ENVIRONMENT
+  cd "$1"
+  shift
+  uv sync --locked "$@"
+)
+
+# set_up_venv <directory of the scripts> <redirect file>, creates the Python environment of the
+# scripts. The redirect file shows it to uv and editors in the other directories
+set_up_venv() {
+  [ -e "$1/pyproject.toml" ] || return 0
+  venv=$1/.venv
+  if ! uv=$(command -v uv); then
+    report SKIP "$venv: uv is not installed, $SCRIPTS needs version $UV_MIN_VERSION or newer"
+    return
+  fi
+  uv_version=$(uv --version | sed 's/^uv \([0-9.]*\).*/\1/')
+  if ! version_at_least "$uv_version" "$UV_MIN_VERSION"; then
+    report SKIP "$venv: $uv has version $uv_version, $SCRIPTS needs $UV_MIN_VERSION or newer"
+    return
+  fi
+  echo "$SCRIPTS/.venv" | write_file "$2"
+  if [ ! -d "$venv" ]; then
+    # In a subshell, because a failure must not end the script
+    (run_quietly ADD "$venv" sync_venv "$1") || report SKIP "$venv: fix it, then run uv sync in $1"
+  elif sync_venv "$1" --check >/dev/null 2>&1; then
+    report OK "$venv fits to uv.lock"
+  else
+    report DIFF "$venv does not fit to uv.lock. To update it, run uv sync in $1"
+  fi
+}
+
+write_envrc() {
+  if [ -e "$directory/.envrc" ]; then new_envrc=no; else new_envrc=yes; fi
+  database=$(echo "hitobito_test_${worktree}_${MAIN_WAGON#hitobito_}" | tr - _)
+  write_file "$directory/.envrc" <<EOF
+# Written by bin/setup-wsj27, for tools on the host. To allow a changed version, run: direnv allow
+source_up_if_exists
+watch_file .env
+export RAILS_DB_PORT="\$(sed -n 's/^DEV_POSTGRES_PORT=//p' .env)"
+export RAILS_TEST_DB_NAME=$database
+export WSJRDP_SCRIPTS_CONFIG_DIR="\$PWD/$SCRIPTS"
+use venv $SCRIPTS/.venv
+EOF
+  if [ $new_envrc = yes ] && command -v direnv >/dev/null 2>&1; then
+    direnv allow "$directory"
+    report ADD "$directory/.envrc is now allowed for direnv"
+  fi
+}
+
+# A new worktree gets the overrides that are active in the main checkout
+copy_overrides() {
+  active=
+  for name in $(overrides); do
+    if [ "$(override_state "$name")" = on ]; then active="$active $name"; fi
+  done
+  WAGON=$directory/$MAIN_WAGON
+  for name in $active; do
+    if [ -e "$WAGON/dev-only-overrides/$name" ]; then set_override "$name" on; fi
+  done
+}
+
+set_up_worktree() {
+  directory=worktrees/$worktree
+  env_file=$directory/.env
+  # Compose allows only lower case letters, digits, - and _
+  project=$(basename "$PWD" | tr '[:upper:]' '[:lower:]')-$worktree
+
+  if [ -z "$requested_offset" ] && [ -z "$(current_offset)" ]; then
+    fail "--worktree needs --dev-env-id=auto the first time"
+  fi
+  for checkout in hitobito "$MAIN_WAGON" "$SCRIPTS"; do
+    [ -e "$checkout/.git" ] || fail "$checkout does not exist. Run bin/setup-wsj27 without --worktree first"
+  done
+  if [ -e "$directory/.git" ]; then
+    fail "$directory is a git worktree itself. Use another name or remove it"
+  fi
+  new=no
+  [ -e "$directory/$MAIN_WAGON" ] || new=yes
+
+  mkdir -p "$directory"
+  lock_env_ids
+  set_ports
+  unlock_env_ids
+  set_env "COMPOSE_PROJECT_NAME=$project" "DEV_CHECKOUT=$directory" "RAILS_UID=$(id -u)"
+  create_worktrees
+  write_compose_files
+  allow_root_envrc
+  write_envrc
+  # 127.0.0.1, because the cookies of localhost belong to the main environment
+  write_scripts_config "$directory/$SCRIPTS" 127.0.0.1
+  set_up_venv "$directory/$SCRIPTS" "$directory/.venv"
+  echo
+  if [ $new = yes ]; then
+    copy_overrides
+    show_overrides
+  else
+    WAGON=$directory/$MAIN_WAGON
+    ask_for_overrides
+  fi
+
+  if [ $build = yes ] && docker info >/dev/null 2>&1; then
+    echo
+    copy_database "$directory"
+    # The person in the settings exists only in the copy of the database
+    settings=config/dev_only_settings.local.yml
+    if [ $database_copied = yes ] && [ -e "$MAIN_WAGON/$settings" ] && [ ! -e "$WAGON/$settings" ]; then
+      cp "$MAIN_WAGON/$settings" "$WAGON/$settings"
+      report ADD "copy of $MAIN_WAGON/$settings"
+    fi
+    check_database "$directory"
+  fi
+  set_up_dev_settings
+
+  start_app "$PWD/$directory" ../../bin/hit 127.0.0.1
+}
+
+# relative_path <from> <to>, both absolute and without symlinks
+relative_path() {
+  common=$1 up=
+  while [ "$2" != "$common" ] && [ "${2#"$common"/}" = "$2" ]; do
+    common=${common%/*} up=../$up
+  done
+  rest=${2#"$common"}
+  path=$up${rest#/}
+  path=${path%/}
+  echo "${path:-.}"
+}
+
+# start_app <directory of the environment> <bin/hit from there> <host of the app>, without --start it
+# only shows the command
+start_app() {
+  url=http://$3:$(port DEV_RAILS_PORT)
+  echo
+  if [ $start = yes ]; then
+    (cd "$1" && "$2" up) || fail "the app does not start"
+    echo "The app starts at $url. The first start takes some minutes"
+  else
+    path=$(relative_path "$called_from" "$(cd "$1" && pwd -P)")
+    case "$path" in
+      .) command= ;;
+      *[!A-Za-z0-9_./-]*) command="env -C '$path' " ;;
+      *) command="env -C $path " ;;
+    esac
+    echo "To start the app, run: $command$2 up"
+    echo "It then runs at $url"
+  fi
+}
+
+# compose_in <directory of the environment> <arguments...>
+compose_in() {
+  compose_directory=$1
+  shift
+  docker compose --project-directory "$compose_directory" "$@"
+}
+
+# query <directory> <database> <sql>. The host is necessary: during the first start, a temporary
+# server listens only on the socket
+query() {
+  compose_in "$1" exec -T postgres psql -h 127.0.0.1 -U hitobito -d "$2" -qtAc "$3" </dev/null
+}
+
+postgres_runs() {
+  [ -n "$(compose_in "$1" ps -q --status running postgres 2>/dev/null)" ]
+}
+
+wait_for_postgres() {
+  tries=0
+  until query "$1" postgres "select 1" >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    [ $tries -lt 50 ] || return 1
+    sleep 0.2
+  done
+}
+
+# has_tables <directory> <database>. Postgres creates an empty database at the first start
+has_tables() {
+  [ "$(query "$1" "$2" "select to_regclass('public.people') is not null" 2>/dev/null || :)" = t ]
+}
+
+# database_state <directory>: filled, empty or unknown
+database_state() {
+  volume=$(compose_in "$1" config 2>/dev/null | sed -n 's/^name: //p')_postgres
+  if ! docker volume inspect "$volume" >/dev/null 2>&1; then
+    echo empty
+    return
+  fi
+
+  started=no
+  if ! postgres_runs "$1"; then
+    started=yes
+    if ! compose_in "$1" up -d --pull never postgres >/dev/null 2>&1; then
+      compose_in "$1" stop postgres >/dev/null 2>&1 || :
+      echo unknown
+      return
+    fi
+  fi
+  if ! wait_for_postgres "$1"; then
+    echo unknown
+  elif has_tables "$1" "$DEV_DATABASE"; then
+    echo filled
+  else
+    echo empty
+  fi
+  [ $started = no ] || compose_in "$1" stop postgres >/dev/null 2>&1 || :
+}
+
+# seed_volume <directory> <command>, runs it where the start script keeps its marker files
+seed_volume() {
+  compose_in "$1" run --rm --no-deps -T --entrypoint bash rails -c "$2" </dev/null
+}
+
+# transfer_database <directory>, copies the database of the main environment. It gets its name at the
+# end, so an interrupted copy is never used
+transfer_database() {
+  started=
+  trap 'for name in $started; do compose_in "$name" stop postgres >/dev/null 2>&1 || :; done' EXIT
+  trap 'exit 143' TERM
+  for name in . "$1"; do
+    if ! postgres_runs "$name"; then
+      started="$started $name"
+      compose_in "$name" up -d --pull never postgres
+    fi
+    wait_for_postgres "$name"
+  done
+
+  copy=${DEV_DATABASE}_copy
+  query "$1" postgres "drop database if exists $copy"
+  query "$1" postgres "create database $copy"
+  # pg_restore fails if the dump is not complete
+  compose_in . exec -T postgres pg_dump -Fc -Z1 -U hitobito "$DEV_DATABASE" </dev/null |
+    compose_in "$1" exec -T postgres pg_restore --exit-on-error -U hitobito -d "$copy"
+  has_tables "$1" "$copy"
+
+  # bin/agent does not start if the database is a dump
+  if seed_volume . "test -e /seed/dump-in-$DEV_DATABASE"; then
+    seed_volume "$1" "date > /seed/dump-in-$DEV_DATABASE"
+  fi
+  query "$1" postgres "drop database if exists $DEV_DATABASE"
+  query "$1" postgres "alter database $copy rename to $DEV_DATABASE"
+  seed_volume "$1" "date > /seed/done-$DEV_DATABASE"
+}
+
+# copy_database <directory>, only into an environment without a database
+copy_database() {
+  database_copied=no
+  [ "$(database_state "$1")" = empty ] || return 0
+  if [ "$(database_state .)" != filled ]; then
+    report SKIP "copy of the database: the main environment has none"
+  elif ! docker image inspect "$IMAGE_PREFIX/rails" >/dev/null 2>&1; then
+    report SKIP "copy of the database: the images do not exist. Run bin/setup-wsj27 without --worktree"
+  else
+    run_quietly ADD "copy of the database of the main environment" transfer_database "$1"
+    database_copied=yes
+  fi
+}
+
+check_database() {
+  case "$(database_state "$1")" in
+    filled) report OK "development database $DEV_DATABASE exists" ;;
+    empty) report SKIP "no development database yet. The first bin/hit up creates it, this takes some minutes" ;;
+    *) report SKIP "development database: postgres does not start. Check: docker compose up postgres" ;;
+  esac
+}
+
+set_up_docker() {
+  if ! docker compose version >/dev/null 2>&1; then
+    report SKIP "docker images: docker compose is not installed"
+  elif ! docker info >/dev/null 2>&1; then
+    report SKIP "docker images: docker is not running. Start it and run this script again"
+  else
+    create_volumes
+    pull_base_images
+    build_images
+    check_database .
+  fi
+}
+
+# request_offset <offset or auto>
+request_offset() {
+  if [ -n "$requested_offset" ] && [ "$requested_offset" != "$1" ]; then
+    fail "--dev-env-id and --port-offset do not fit together. Use only one of them"
+  fi
+  requested_offset=$1
+}
+
+pull=no cache=yes build=yes start=no requested_offset= worktree=
+login_person= impersonate_delay=
+env_file=.env
+while [ $# -gt 0 ]; do
+  # Read --option=value like --option value
+  case "$1" in
+    --*=*)
+      option=$1
+      shift
+      set -- "${option%%=*}" "${option#*=}" "$@"
+      ;;
+  esac
+  case "$1" in
+    --worktree)
+      [ $# -gt 1 ] || fail "--worktree needs a name"
+      worktree=$2
+      case "$worktree" in
+        "" | [!a-z0-9]* | *[!a-z0-9_-]*)
+          fail "--worktree needs a name with only lower case letters, digits, - and _"
+          ;;
+      esac
+      shift
+      ;;
+    --dev-env-id)
+      case "${2:-}" in
+        auto) request_offset auto ;;
+        [0-$MAX_ENV_ID]) request_offset $(($2 * 10000)) ;;
+        *) fail "--dev-env-id needs a number from 0 to $MAX_ENV_ID, or auto" ;;
+      esac
+      shift
+      ;;
+    --port-offset)
+      # A number with a leading 0 is octal in sh
+      case "${2:-}" in
+        auto) ;;
+        "" | *[!0-9]* | 0?* | ??????*) fail "--port-offset needs a number from 0 to 60000, or auto" ;;
+        *) [ "$2" -le 60000 ] || fail "--port-offset needs a number from 0 to 60000, or auto" ;;
+      esac
+      request_offset "$2"
+      shift
+      ;;
+    --login-person)
+      [ $# -gt 1 ] || fail "--login-person needs the id of a person"
+      login_person=$2
+      case "$login_person" in
+        "" | *[!0-9]* | 0*) fail "--login-person needs the id of a person" ;;
+      esac
+      shift
+      ;;
+    --impersonate-delay)
+      [ $# -gt 1 ] || fail "--impersonate-delay needs a number of milliseconds"
+      impersonate_delay=$2
+      case "$impersonate_delay" in
+        "" | *[!0-9]* | 0?*) fail "--impersonate-delay needs a number of milliseconds" ;;
+      esac
+      shift
+      ;;
+    --pull) pull=yes ;;
+    --no-cache) cache=no ;;
+    --no-build) build=no ;;
+    --start) start=yes ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      usage >&2
+      help_shown=yes
+      fail "unknown option $1"
+      ;;
+  esac
+  shift
+done
+if [ $build = no ] && { [ $pull = yes ] || [ $cache = no ]; }; then
+  fail "--no-build does not fit together with --pull or --no-cache"
+fi
+if [ $start = yes ]; then
+  [ $build = yes ] || fail "--no-build does not fit together with --start"
+  docker info >/dev/null 2>&1 || fail "--start needs docker, but docker is not running"
+fi
+
+if [ -n "$worktree" ] && [ "$requested_offset" = 0 ]; then
+  fail "--worktree does not fit together with --dev-env-id=0 or --port-offset=0: this is the main environment"
+fi
+if [ -n "$worktree" ] && { [ $pull = yes ] || [ $cache = no ]; }; then
+  fail "--worktree does not build images, so it does not fit together with --pull or --no-cache"
+fi
+
+show_help_hint
+command -v git >/dev/null 2>&1 || fail "git is not installed"
+called_from=$(pwd -P)
+CDPATH='' cd "$(dirname "$0")/.."
+case "$PWD" in
+  */worktrees/*/wsj27-anmeldung)
+    fail "this is a part of a worktree. Run bin/setup-wsj27 of the main checkout: ${PWD%/worktrees/*}"
+    ;;
+esac
+
+if [ -n "$worktree" ]; then
+  set_up_worktree
+  exit 0
+fi
+
+CORE_COMITISH=$(cat .core-comitish)
+[ -n "$CORE_COMITISH" ] || fail ".core-comitish is empty"
+
+case "$(git config --get remote.origin.url || true)" in
+  git@* | ssh://*) github=git@github.com: ;;
+  *) github=https://github.com/ ;;
+esac
+CORE_URL=${CORE_URL:-${github}wsjrdp/hitobito.git}
+WAGON_URL=${WAGON_URL:-${github}smeky42/$WAGON.git}
+SCRIPTS_URL=${SCRIPTS_URL:-${github}smeky42/$SCRIPTS.git}
+
+add_upstream . "$UPSTREAM_URL"
+# The files that the containers write must belong to the user of the host
+set_env "RAILS_UID=$(id -u)"
+set_ports
+allow_root_envrc
+
+if [ -e hitobito/.git ]; then
+  compare_branch "$CORE_COMITISH" hitobito
+else
+  clone "$CORE_URL" "$CORE_COMITISH" hitobito "$CORE_UPSTREAM_URL"
+fi
+add_upstream hitobito "$CORE_UPSTREAM_URL"
+
+if [ -e "$SCRIPTS/.git" ]; then
+  compare_branch "$SCRIPTS_COMITISH" "$SCRIPTS"
+else
+  clone "$SCRIPTS_URL" "$SCRIPTS_COMITISH" "$SCRIPTS"
+fi
+write_scripts_config "$SCRIPTS" localhost
+set_up_venv "$SCRIPTS" .venv
+
+if [ -e "$WAGON/.git" ]; then
+  compare_branch "$WAGON_COMITISH" "$WAGON"
+  echo
+  ask_for_overrides
+else
+  clone "$WAGON_URL" "$WAGON_COMITISH" "$WAGON"
+  echo
+  activate_all_overrides
+  show_overrides
+fi
+set_up_dev_settings
+
+if [ $build = yes ]; then
+  echo
+  set_up_docker
+fi
+
+start_app "$PWD" bin/hit localhost
+echo "See README.md for the next steps"

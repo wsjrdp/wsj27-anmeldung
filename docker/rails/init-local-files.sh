@@ -29,7 +29,10 @@ fi
 
 echo "⚙ Creating local copies of Gemfile and Gemfile.lock"
 cp "$core/Gemfile" "$core/$gemfile"
-cp "$core/Gemfile.lock" "$core/$gemfile.lock"
+# Keep the resolved gems of the wagons until the core's lockfile changes.
+if [ ! -s "$core/$gemfile.lock" ] || [ "$core/Gemfile.lock" -nt "$core/$gemfile.lock" ]; then
+  cp "$core/Gemfile.lock" "$core/$gemfile.lock"
+fi
 
 # Wagons get the same treatment, because bundler is also run from a wagon directory -- by
 # `hit test`, by a shell, or by an agent. Without a local copy there, bundler resolves against the
@@ -38,5 +41,5 @@ cp "$core/Gemfile.lock" "$core/$gemfile.lock"
 for wagon in "$root"/hitobito_*; do
   [ -f "$wagon/Gemfile" ] || continue
   cp "$wagon/Gemfile" "$wagon/$gemfile"
-  cp "$core/Gemfile.lock" "$wagon/$gemfile.lock"
+  cp "$core/$gemfile.lock" "$wagon/$gemfile.lock"
 done
