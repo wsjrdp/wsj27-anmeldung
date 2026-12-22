@@ -23,7 +23,7 @@
 /.venv
 .DS_Store
 
-# Ruby tools on the host, see doc/emacs in the wagon
+# Ruby tools on the host, see doc/emacs
 /.ruby-lsp
 /Gemfile
 /Gemfile.lock

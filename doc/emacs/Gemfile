@@ -1,0 +1,18 @@
+# Gemfile for the language server ruby-lsp: one workspace for the core and the
+# wagon. Only ruby-lsp uses it, the containers do not.
+#
+# setup-ruby-lsp.sh links it into the root of the repository. The paths below
+# are relative to the root.
+
+source "https://rubygems.org"
+
+eval_gemfile "hitobito/Gemfile"
+
+# The Wagonfile of the core does not find the wagon from the root
+gem "hitobito_wsjrdp_2027", path: "hitobito_wsjrdp_2027"
+
+group :development do
+  # ruby-lsp loads this add-on by itself only if bin/rails exists in the root
+  gem "ruby-lsp-rails", require: false
+  gem "ruby-lsp-rspec", require: false
+end
