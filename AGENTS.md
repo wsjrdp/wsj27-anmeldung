@@ -62,7 +62,9 @@ If your working directory is under `/usr/src/app`, you are inside the container.
   The command runs only on the host. Inside a container, ask the user to run it.
 - Tell the user the number and the address of the environment that you use. Read the ports from its
   `.env`.
-- `worktrees/<name>` has containers and a database of its own (see `README.md`). `bin/hit`,
+- `worktrees/<name>` has images, gems, containers and a database of its own (see `README.md`). To change
+  `docker/` or `docker-compose.yml`, use a worktree: its containers use the files in
+  `worktrees/<name>/wsj27-anmeldung`. `bin/hit`,
   `bin/agent` and `docker compose` select the environment by the current directory, so check it
   before you change or delete data. The worktree of this repository is
   `worktrees/<name>/wsj27-anmeldung`, not `development` as in the docs of upstream.
@@ -186,6 +188,8 @@ Only when the user asks for it. The working tree must be clean.
    - `bin/worktree`, `bin/_hit/test/env`, `bin/agent`: take the upstream logic, then put our part back.
      `shell/environment.sh` selects the environment. In `bin/_hit`, `HIT_ROOT_DIR` is the project directory
      for docker compose and `HIT_MAIN_DIR` the main checkout.
+   - `docker-compose.worktree.yml`: each service that mounts `.` or a path with `DEV_CHECKOUT`, each image
+     `wsj27-anmeldung/*` and each external volume needs an entry.
    - `working_dir` and the mount of the wagon in `docker-compose.yml` contain `DEV_CHECKOUT`. A new
      service that runs code of the core needs the same `working_dir`.
    - `docker-publish.yml` and new workflows that publish: delete them.

@@ -15,6 +15,7 @@ commits on top of it. The list helps to decide what to keep when we rebase onto 
 | Add a devcontainer … | `.devcontainer/wsjrdp_2027` for VS Code | Never |
 | Add the Emacs setup … | `doc/emacs`: ruby-lsp for the core and the wagon | Never |
 | Add the command wsj … | `bin/wsj*`, `shell/`, `.bin/`: environments, worktrees, copies of databases, tools on the host. The containers see `wsjrdp_scripts` | Never |
+| Give each worktree its own docker setup … | `docker-compose.worktree.yml`: images, gems, `docker/` and `docker-compose.yml` of a worktree do not affect other environments | Never |
 
 Changes without a comment in the file:
 

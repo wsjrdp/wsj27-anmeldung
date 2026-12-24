@@ -34,8 +34,8 @@ usage_new() {
 Usage: wsj worktree new <name> [options]
 
 Creates worktrees/<name> with a git worktree of each repository on the branch
-<name>, and with containers, a database and ports of its own. It gets the first
-free number.
+<name>, and with images, containers, a database and ports of its own. It gets
+the first free number.
 
   --from <environment>
                     copy this environment: main (the default), wt=<name> or
@@ -76,8 +76,8 @@ usage_remove() {
   cat <<'USAGE'
 Usage: wsj worktree remove <name> [--force]
 
-Deletes the containers, the database, the git worktrees and each branch that has
-no unmerged commits. Unmerged branches stay, and branches at GitHub are never
+Deletes the containers, the images, the gems, the database, the git worktrees and
+each branch that has no unmerged commits. Unmerged branches stay, and branches at GitHub are never
 deleted. It also cleans up if somebody deleted worktrees/<name> by hand.
 
 It shows what will be lost and asks first.
@@ -188,6 +188,12 @@ project_name() {
   echo "${name:-$(basename "$root" | tr '[:upper:]' '[:lower:]')-$1}"
 }
 
+# built_images <project>, also those that lost their name in a later build
+built_images() {
+  docker image ls --format '{{.Repository}}:{{.Tag}}' --filter "reference=wsj27-anmeldung/*:$1"
+  docker image ls --quiet --filter dangling=true --filter "label=com.docker.compose.project=$1" | sort -u
+}
+
 docker_ids() { docker "$1" ls -q "${@:3}" --filter "label=com.docker.compose.project=$2"; }
 
 is_running() { [ -n "$(docker_ids container "$(project_name "$1")" 2>/dev/null)" ]; }
@@ -216,7 +222,7 @@ remaining_files() {
     (cd "$root/worktrees/$1" && find . \( -path ./hitobito/public/packs\* -o -path ./hitobito/log -o \
       -path ./hitobito/tmp -o -path ./hitobito/node_modules \) -prune -o \( -type f -o -type l \) \
       ! -name .DS_Store ! -path ./docker-compose.yml ! -path ./.env ! -path ./.envrc ! -path ./.venv \
-      ! -path ./wsj27-anmeldung/.env -print)
+      ! -path ./wsj27-anmeldung/.env ! -path ./wsj27-anmeldung/docker-compose.override.yml -print)
 }
 
 # ignored_files <name>, those that Git ignores, but that no script wrote
@@ -319,18 +325,7 @@ list() {
 
 # remove_rest <name>, what bin/worktree does not find if something was deleted by hand
 remove_rest() {
-  local project kind ids repo admin branch
-  if [ ! -e "$root/worktrees/$1/docker-compose.yml" ]; then
-    project="$(project_name "$1")"
-    # The containers first, because they use the others
-    for kind in container network volume; do
-      if [ "$kind" = container ]; then ids="$(docker_ids "$kind" "$project" --all)"; else ids="$(docker_ids "$kind" "$project")"; fi
-      [ -n "$ids" ] || continue
-      # shellcheck disable=SC2086
-      if [ "$kind" = container ]; then docker rm -f $ids >/dev/null; else docker "$kind" rm $ids >/dev/null; fi
-      echo "deleted ${kind}s of $project: $(wc -w <<<"$ids" | tr -d ' ')"
-    done
-  fi
+  local repo admin branch
   while read -r repo; do
     admin="$(admin_directory "$1" "$repo")"
     if [ -e "$root/worktrees/$1/$(checkout_name "$repo")/.git" ]; then continue; fi
@@ -342,9 +337,35 @@ remove_rest() {
   done < <(repositories)
 }
 
+# remove_docker_objects <project>, by their labels. The compose files can be broken, or they no longer
+# contain a volume
+remove_docker_objects() {
+  local kind ids id running
+  running="$(docker ps --format '  {{.Names}}' --filter "label=com.docker.compose.project=$1" \
+    --filter label=com.docker.compose.oneoff=True)"
+  [ -z "$running" ] || fail "these containers still run, stop them first:"$'\n'"$running"
+  # The containers first, because they use the others
+  for kind in container network volume; do
+    if [ "$kind" = container ]; then ids="$(docker_ids "$kind" "$1" --all)"; else ids="$(docker_ids "$kind" "$1")"; fi
+    [ -n "$ids" ] || continue
+    # shellcheck disable=SC2086
+    if [ "$kind" = container ]; then docker rm -f $ids; else docker "$kind" rm $ids; fi >/dev/null ||
+      fail "cannot delete each $kind of $1. Solve the problem, then run this command again"
+    echo "deleted ${kind}s of $1: $(wc -w <<<"$ids" | tr -d ' ')"
+  done
+  ids="$(built_images "$1")"
+  for id in $ids; do
+    if docker image rm "$id" >/dev/null; then echo "deleted image $id"; fi
+  done
+}
+
 # remove_worktree <name>, without a question
 remove_worktree() {
   local entry
+  remove_docker_objects "$(project_name "$1")"
+  # Without it, bin/worktree does not use docker compose
+  rm -f "$root/worktrees/$1/docker-compose.yml"
+  remove_rest  local entry
   remove_rest "$1"
   # It also deletes the database that bin/worktree run created, so call it without the directory too
   mkdir -p "$root/worktrees/$1"
@@ -378,7 +399,7 @@ remove() {
     if [ -n "$details" ]; then sed 's/^/  /' <<<"${details%$'\n'}"; fi
     unsaved="$(unsaved_files "$name")"
     if [ -n "$unsaved" ]; then echo "These files are not committed, they will be lost:"$'\n'"$unsaved"; fi
-    echo "Its containers and its database will be deleted. Branches with unmerged commits stay."
+    echo "Its containers, images, gems and database will be deleted. Branches with unmerged commits stay."
     confirm "Remove worktrees/$name?"
   fi
   cd "$root"

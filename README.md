@@ -193,7 +193,7 @@ or `--db-from=file=dumps/my-feature.dump`.
 
 ## Separate environment for a feature
 
-An environment in `worktrees/<name>` has its own containers, database and ports. It can
+An environment in `worktrees/<name>` has its own images, containers, database and ports. It can
 run at the same time as the main one:
 
 ```bash
@@ -228,8 +228,8 @@ wsj worktree remove my-feature    # delete one
 wsj worktree prune                # delete all merged ones, and the rest of those deleted by hand
 ```
 
-This deletes the containers, the database, the git worktrees and the branches. It asks first. A branch with
-commits that are not merged stays, and branches at GitHub are never deleted. It also finds changes that were
+This deletes the containers, the images, the database, the git worktrees and the branches. It asks first. A
+branch with commits that are not merged stays, and branches at GitHub are never deleted. It also finds changes that were
 merged with a squash or a rebase. `prune` skips environments that run or that have files that are not
 committed. Stop agents in the environment before.
 
@@ -243,7 +243,7 @@ The directory contains a git worktree of each repository, all on the branch `my-
 | Path in `worktrees/my-feature` | Content |
 | --- | --- |
 | `hitobito/`, `hitobito_wsjrdp_2027/`, `wsjrdp_scripts/` | The code that you work on |
-| `wsj27-anmeldung/` | This repository, only for commits. The containers use `docker/` and `docker-compose.yml` of the main checkout |
+| `wsj27-anmeldung/` | This repository. The containers of this environment use its `docker/` and `docker-compose.yml` |
 | `.env` | Project name, number of the environment and ports |
 | `.envrc` | Loads the environment for tools on the host with direnv |
 | `.venv` | Points uv and editors to `wsjrdp_scripts/.venv` |
@@ -251,17 +251,30 @@ The directory contains a git worktree of each repository, all on the branch `my-
 
 Rules for these environments:
 
-- Keep `wsj27-anmeldung/.env`: without it, `docker compose` in that directory could use the main environment.
-- The environments share the gems, the yarn cache and the images. So do not run `bundle clean`.
+- Keep `wsj27-anmeldung/.env` and `docker-compose.override.yml` there: without them, `docker compose` in that
+  directory could use the main environment.
+- The environment has its own images, gems and yarn cache. The gems start as a copy, about 3 GB. All
+  environments share `.claude`, `.config` and `.local` in `docker/rails/home` of the main checkout, for example
+  the login of the AI agents and the history of the console.
 - The scripts use the database, Mailcatcher and app of their environment. Keycloak and Mailcow are not separate.
 
-There are two other ways for special cases:
+`bin/worktree <name>` and `bin/worktree run <name>` are the light variant: they use the containers of the main
+environment and a copy of its database.
 
-- `bin/worktree <name>` and `bin/worktree run <name>` are the light variant: they use the containers of the
-  main environment and a copy of its database.
-- To change `docker/` or `docker-compose.yml` itself, use a second checkout next to this one, for example
-  `git worktree add -b my-branch ../wsj27-second wsj27`, and run `bin/wsj-setup --dev-env-id=auto` there. Its
-  images replace those of the main environment.
+### Change the docker setup
+
+Change `docker/` and `docker-compose.yml` in `worktrees/my-feature/wsj27-anmeldung`, then run `wsj up`. This does
+not affect the other environments.
+
+- `docker-compose.worktree.yml` contains what differs from the main environment. A new service that mounts the
+  code or uses an image of ours, and a new external volume need an entry there.
+- After you add a port `DEV_*_PORT`, run `wsj setup`. It writes the port of this environment to `.env`.
+- After a change of the base image, the copied gems may not fit. Stop the app with `wsj down` and delete them:
+  `docker volume rm wsj27-anmeldung-my-feature_hitobito_bundle`. The next start installs them.
+- If the branch of `wsj27-anmeldung` has no `docker-compose.worktree.yml`, the environment uses the docker setup,
+  the images and the gems of the main checkout. After an update of the branch, run `wsj setup`.
+- `wsj setup --pull` also updates base images like `postgres:16`. All environments use them.
+- The devcontainer works only in the main checkout.
 
 ## Ruby and Python on the host
 
