@@ -13,11 +13,12 @@ _wsj_words() {
     commands) echo "$("$_wsj_bin/wsj" _commands) help up down ps rails test attach" ;;
     db) echo "copy console" ;;
     worktree) echo "new list remove prune" ;;
-    worktree-new) echo "--start --db-from --from"; _wsj_words environments | sed 's/^/--from=/' ;;
+    worktree-new) echo "--start --db-from --from"; _wsj_words smtp-servers; _wsj_words environments | sed 's/^/--from=/' ;;
     worktree-remove) "$_wsj_bin/wsj-worktree" _names 2>/dev/null ;;
     worktree-prune) echo "--dry-run" ;;
     rails) echo "attach bash console logs routes seed" ;;
-    setup) "$_wsj_bin/wsj-setup" --help | grep -oE '^ +--[a-z-]+' ;;
+    setup) "$_wsj_bin/wsj-setup" --help | grep -oE '^ +--[a-z-]+'; _wsj_words smtp-servers ;;
+    smtp-servers) echo "--smtp-server=mailcatcher --smtp-server=mailpit" ;;
     shell) for shell in bash zsh fish ksh; do if command -v "$shell" >/dev/null; then echo "$shell"; fi; done ;;
     copy) echo "--dry-run --yes --no-restart --help" ;;
     places) "$_wsj_bin/wsj-db" _places 2>/dev/null ;;

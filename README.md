@@ -263,7 +263,7 @@ Rules for these environments:
 - The environment has its own images, gems and yarn cache. The gems start as a copy, about 3 GB. All
   environments share `.claude`, `.config` and `.local` in `docker/rails/home` of the main checkout, for example
   the login of the AI agents and the history of the console.
-- The scripts use the database, Mailcatcher and app of their environment. Keycloak and Mailcow are not separate.
+- The scripts use the database, SMTP server and app of their environment. Keycloak and Mailcow are not separate.
 
 `bin/worktree <name>` and `bin/worktree run <name>` are the light variant: they use the containers of the main
 environment and a copy of its database.
@@ -376,8 +376,8 @@ These are the ports of the main environment. They are open only on `127.0.0.1`:
 | --- | --- | --- |
 | `DEV_RAILS_PORT` | 3000 | The app. It uses plain HTTP, so `https://` does not work |
 | `DEV_WEBPACK_PORT` | 3035 | Webpack |
-| `DEV_MAILCATCHER_PORT` | 1080 | Mailcatcher, shows the mails of the app |
-| `DEV_SMTP_PORT` | 1025 | SMTP of Mailcatcher |
+| `DEV_MAILCATCHER_PORT` | 1080 | Mailcatcher or Mailpit, shows the mails of the app |
+| `DEV_SMTP_PORT` | 1025 | SMTP of Mailcatcher or Mailpit |
 | `DEV_POSTGRES_PORT` | 5432 | PostgreSQL |
 | `DEV_POSTGRES_PORT_2` | none | Optional second port of PostgreSQL |
 
@@ -391,6 +391,28 @@ or `hitobito_url` in that directory, because it applies to all environments.
 
 `COMPOSE_PROJECT_NAME` is a part of the names of the containers and of the volume with the database. Do not
 change it, otherwise docker compose creates a new, empty database.
+
+### SMTP server
+
+The app sends its mails to Mailcatcher. You can use [Mailpit](https://mailpit.axllent.org) instead. It has the
+same ports:
+
+```bash
+wsj worktree new my-feature --smtp-server=mailpit    # in a new worktree
+wsj setup --smtp-server=mailpit && wsj up            # in an existing environment
+wsj setup --smtp-server=mailcatcher && wsj up        # back to Mailcatcher
+```
+
+- Each environment has its own choice. `wsj setup` writes it to `.env` as `DEV_SMTP_SERVER`, and
+  `DEV_MAILCATCHER_SCALE` and `DEV_MAILPIT_SCALE` for docker compose. To change them, use `--smtp-server`.
+- `wsj setup` also writes the version to `.env`. The app can read both, for example
+  `ENV["DEV_SMTP_SERVER"]` = `mailpit` and `ENV["DEV_SMTP_SERVER_VERSION"]` = `1.28.0`. The version is empty until a
+  setup with docker finds it.
+- The service and the container have the name of the SMTP server, for example `docker compose logs mailpit`. In
+  the containers, the host name is always `mailcatcher`.
+- A change of the SMTP server or a restart with `wsj down` and `wsj up` deletes the received mails.
+- If the page of Mailcatcher does not show a new mail, reload it.
+- The API of Mailpit is different: `/api/v1/messages` instead of `/messages`.
 
 ### Local dev overrides
 

@@ -177,6 +177,8 @@ Only when the user asks for it. The working tree must be clean.
    - `docker/rails/Dockerfile`: keep Ruby 3.3, Node.js 16 and Bundler 2.5.22, even if upstream is
      newer. Take all other upstream changes. Check that Ruby fits `.ruby-version`.
    - `docker/mailcatcher/Dockerfile`: take upstream.
+   - `mailcatcher` in `docker-compose.yml`: apply changes of the ports to `mailpit` too. A service that depends on
+     `mailcatcher` also depends on `mailpit`.
    - `assets_js`, `assets_css`, `assets-entrypoint.sh`: keep them deleted. Apply general changes, for
      example mounts or environment, to `webpack` too.
    - `volumes` in `docker-compose.yml`: each service that mounts `.` must also hide `dumps`. Compare
