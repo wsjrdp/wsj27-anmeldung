@@ -144,8 +144,15 @@ wsj wt=my-feature up
 wsj env=3 rails console
 ```
 
-The command then runs in the directory of this environment, with the version of the command there.
-Relative paths start there too.
+The command then runs in the directory of this environment. Relative paths start there too.
+
+Each environment uses the `wsj` scripts of its own checkout, in a worktree those in `wsj27-anmeldung`. To test
+the scripts of another worktree, add `code=<name>`, or `code=main` for the main checkout:
+
+```bash
+wsj code=my-feature setup           # the scripts of my-feature, in the current environment
+wsj code=my-feature wt=main setup   # the same, in the main environment
+```
 
 ### Shell completion
 
@@ -261,10 +268,17 @@ Rules for these environments:
 `bin/worktree <name>` and `bin/worktree run <name>` are the light variant: they use the containers of the main
 environment and a copy of its database.
 
-### Change the docker setup
+### Change the docker setup or wsj
 
 Change `docker/` and `docker-compose.yml` in `worktrees/my-feature/wsj27-anmeldung`, then run `wsj up`. This does
 not affect the other environments.
+
+`wsj` also uses `bin/` and `shell/` of this directory, see [Select an environment](#select-an-environment).
+These things come from the main checkout:
+
+- `wsj worktree remove my-feature`, because a worktree cannot delete itself
+- the `wsjrdp_scripts` that `wsj db copy` runs
+- the gems for Ruby on the host and `.host-env.local`
 
 - `docker-compose.worktree.yml` contains what differs from the main environment. A new service that mounts the
   code or uses an image of ours, and a new external volume need an entry there.

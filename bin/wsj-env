@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-here="$(pwd -P)"
+here="$(/bin/pwd -P)"
 root="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)"
 source "$root/shell/environment.sh"
 root="$(main_checkout "$root")"

@@ -7,12 +7,14 @@ set -euo pipefail
 # With these variables of the shell, docker compose would use another environment than the selected one
 unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES ${!DEV_@}
 
-here="$(pwd -P)"
+here="$(/bin/pwd -P)"
 own_root="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)"
 source "$own_root/shell/environment.sh"
 root="$(main_checkout "$own_root")"
-# The copy in a worktree cannot remove itself
-if [ "$own_root" != "$root" ] && [ -x "$root/bin/wsj-worktree" ]; then exec "$root/bin/wsj-worktree" "$@"; fi
+# The copy in a worktree cannot delete itself
+if [ "${1:-}" = remove ] && [ "$own_root" = "$root/worktrees/${2:-}/wsj27-anmeldung" ]; then
+  exec "$root/bin/wsj-worktree" "$@"
+fi
 source "$own_root/shell/find-environment.sh"
 source "$own_root/shell/branch-state.sh"
 
@@ -96,6 +98,7 @@ by hand. It shows them and asks first. It skips:
   - merged worktrees that run, or that have files that are not committed
   - worktrees without a commit, because they can be new
   - deleted worktrees with files that are left
+  - the worktree whose version of wsj runs this command
 
   --dry-run   only show what it would delete
 USAGE
@@ -252,7 +255,7 @@ unsaved_files() {
   if is_deleted "$1"; then
     remaining_files "$1" | sed 's/^/  /'
   else
-    "$root/bin/worktree" _unsaved "$1"
+    "$own_root/bin/worktree" _unsaved "$1"
     ignored_files "$1"
     other_files "$1" | sed 's/^/  /'
   fi
@@ -302,7 +305,7 @@ new() {
       --worktree*) fail "the name is already given: $name" ;;
     esac
   done
-  exec "$root/bin/wsj-setup" --worktree="$name" ${number[@]+"${number[@]}"} "$@"
+  exec "$own_root/bin/wsj-setup" --worktree="$name" ${number[@]+"${number[@]}"} "$@"
 }
 
 list() {
@@ -365,15 +368,14 @@ remove_worktree() {
   remove_docker_objects "$(project_name "$1")"
   # Without it, bin/worktree does not use docker compose
   rm -f "$root/worktrees/$1/docker-compose.yml"
-  remove_rest  local entry
   remove_rest "$1"
   # It also deletes the database that bin/worktree run created, so call it without the directory too
   mkdir -p "$root/worktrees/$1"
-  "$root/bin/worktree" remove "$1" --force && return
+  "$own_root/bin/worktree" remove "$1" --force && return
   # Delete the other files only if all checkouts are deleted
   is_deleted "$1" && [ -n "$(other_files "$1")" ] || return 1
   other_files "$1" | while read -r entry; do rm -rf "${root:?}/worktrees/${1:?}/${entry:?}"; done
-  "$root/bin/worktree" remove "$1" --force
+  "$own_root/bin/worktree" remove "$1" --force
 }
 
 confirm() {
@@ -427,6 +429,8 @@ prune() {
       echo "keep    $name: $state"
     elif [ -n "$details" ]; then
       echo "keep    $name: merged, but it has files that are not committed"
+    elif [ "$own_root" = "$root/worktrees/$name/wsj27-anmeldung" ]; then
+      echo "keep    $name: merged, but its version of wsj runs this command. To remove it: wsj worktree remove $name"
     elif is_running "$name"; then
       echo "keep    $name: merged, but it runs. To stop it: wsj wt=$name down"
     else

@@ -6,7 +6,8 @@
 # program. wsj help shows its line "# Summary: ...".
 #
 # With wt=<name> or env=<number>, the command runs in the directory of this environment. The commands
-# select the environment by the directory, so they need nothing for this.
+# select the environment by the directory, so they need nothing for this. Each environment uses the scripts of
+# its own checkout. With code=<name>, the scripts come from this worktree instead.
 
 set -euo pipefail
 
@@ -30,7 +31,7 @@ commands() {
 
 usage() {
   local name
-  echo "Usage: wsj [wt=<name> | env=<number>] <command> [arguments]"
+  echo "Usage: wsj [wt=<name> | env=<number>] [code=<name>] <command> [arguments]"
   echo
   commands | while read -r name; do
     printf '  %-16s  %s\n' "$name" "$(sed -n 's/^# Summary: //p' "$bin/wsj-$name" | head -n 1)"
@@ -53,36 +54,79 @@ A command uses the environment of the current directory. To select another one:
 The command then runs in the directory of this environment, also for relative
 paths. Example: wsj wt=foo up
 
+Each environment uses the wsj scripts of its own checkout. To test the scripts of
+another one:
+
+  code=<name>       use the scripts of worktrees/<name>, or with code=main those
+                    of the main checkout. Example: wsj code=bar wt=foo setup
+
 For the options of a command, run for example: wsj setup --help
 USAGE
 }
 
-# select_environment <wt=... or env=...> <command> [arguments], changes the directory
+# select_environment <wt=... or env=...>, changes the directory
 select_environment() {
   local dir
   case "$1" in
     wt= | env=) fail "$1 needs a value" ;;
     wt=*) dir="$(find_by_name "${1#*=}")" ;;
     env=*) dir="$(find_by_number "${1#*=}")" ;;
-    *) fail "$1: unknown selection, use wt=<name> or env=<number>" ;;
-  esac
-  case "${2:-}" in
-    "") fail "$1 needs a command, for example: wsj $1 up" ;;
-    *=*) fail "only one environment can be selected: $1 or $2" ;;
   esac
   cd "$dir"
   # With these variables of the shell, docker compose would use another environment
   unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES ${!DEV_@}
 }
 
-if [[ "${1:-}" = *=* ]]; then
-  select_environment "$@"
+# The scripts of the current worktree, also if it has no environment of its own
+current_scripts() {
+  local here rest scripts
+  here="$(/bin/pwd -P)"
+  rest="${here#"$root"/worktrees/}"
+  scripts="$root/worktrees/${rest%%/*}/wsj27-anmeldung/bin"
+  if [ "$rest" = "$here" ] || [ ! -e "$scripts/wsj" ]; then scripts="$root/bin"; fi
+  echo "$scripts"
+}
+
+# scripts_of <name>, the scripts of a worktree or of the main checkout
+scripts_of() {
+  local scripts="$root/worktrees/$1/wsj27-anmeldung/bin"
+  if [ "$1" = main ]; then scripts="$root/bin"; fi
+  if [[ ! "$1" =~ ^[a-z0-9_-]+$ ]] || [ ! -e "$scripts/wsj" ]; then
+    fail "code=$1: there is no worktree with this name and with wsj scripts"
+  fi
+  echo "$scripts"
+}
+
+selection="" code=""
+while [[ "${1:-}" = *=* ]]; do
+  case "$1" in
+    wt=* | env=*)
+      [ -z "$selection" ] || fail "only one environment can be selected: $selection or $1"
+      selection="$1"
+      ;;
+    code=) fail "$1 needs a value" ;;
+    code=*)
+      [ -z "$code" ] || fail "code= can be used only once"
+      code="$1"
+      ;;
+    *) fail "$1: unknown selection, use wt=<name>, env=<number> or code=<name>" ;;
+  esac
   shift
-  # A worktree has its own version of the commands
-  other="$PWD/bin"
-  if [ "$PWD" != "$root" ]; then other="$PWD/wsj27-anmeldung/bin"; fi
-  if [ "$other" != "$bin" ] && [ -x "$other/wsj" ]; then exec "$other/wsj" "$@"; fi
+done
+if [ -n "$selection$code" ] && [ -z "${1:-}" ]; then
+  fail "${selection:-$code} needs a command, for example: wsj ${selection:-$code} up"
 fi
+[ -z "$selection" ] || select_environment "$selection"
+
+if [ -n "$code" ]; then
+  scripts="$(scripts_of "${code#*=}")"
+  # Load the environment for the host again, with these scripts
+  unset WSJ_HOST_ENV
+else
+  scripts="$(current_scripts)"
+fi
+# With code=, the other version does not go back to the scripts of the environment
+if [ "$scripts" != "$bin" ]; then exec "$scripts/wsj" ${code:+"$code"} "$@"; fi
 
 name="${1:-}"
 if is_command "$name"; then
@@ -91,7 +135,10 @@ if is_command "$name"; then
   exec "$bin/wsj-$name" "$@"
 fi
 case "$name" in
-  up | down | ps | r | rails | t | test | a | attach) exec "$bin/hit" "$@" ;;
+  up | down | ps | r | rails | t | test | a | attach)
+    use_host_env
+    exec "$bin/hit" "$@"
+    ;;
   -h | --help | help) usage ;;
   # Internal, for other scripts
   _commands) commands ;;

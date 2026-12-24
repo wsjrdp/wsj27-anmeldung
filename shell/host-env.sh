@@ -40,9 +40,11 @@ activate_python() {
 
 # load_host_env <main checkout> <directory of the environment>
 load_host_env() {
-  local root="$1" dir="$2" rbenv_root ruby_api name="" pg_bin
+  local root="$1" dir="$2" own_root rbenv_root ruby_api name="" pg_bin
   # The containers get their values from docker/rails/env
   case "$root" in /usr/src/app*) return 0 ;; esac
+
+  own_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
   is_from_checkout() { case "$1" in "$root"/*) true ;; *) false ;; esac; }
   path_remove is_from_checkout
@@ -53,7 +55,7 @@ load_host_env() {
   done
 
   # Ruby. The core has a .ruby-version of its own, RBENV_VERSION takes precedence
-  export RBENV_VERSION="$(cat "$root/.ruby-version")"
+  export RBENV_VERSION="$(cat "$own_root/.ruby-version")"
   rbenv_root="${RBENV_ROOT:-$HOME/.rbenv}"
   ruby_api="${RBENV_VERSION%.*}.0"
   path_first "$rbenv_root/shims"
@@ -74,7 +76,7 @@ load_host_env() {
   # Rails must not load the schema again, wsj test does it
   export DISABLE_TEST_SCHEMA_MAINTENANCE=1
   # Stops rspec if the name of the test database is wrong
-  export SPEC_OPTS="--require $root/docker/rails/require_test_database.rb"
+  export SPEC_OPTS="--require $own_root/docker/rails/require_test_database.rb"
 
   # The scripts find their config from each directory
   export WSJRDP_SCRIPTS_CONFIG_DIR="$dir/wsjrdp_scripts"

@@ -22,6 +22,7 @@ _wsj_words() {
     copy) echo "--dry-run --yes --no-restart --help" ;;
     places) "$_wsj_bin/wsj-db" _places 2>/dev/null ;;
     environments) _wsj_words places | grep = ;;
+    selections) _wsj_words environments | sed -n -e p -e 's/^wt=/code=/p' ;;
   esac
 }
 
@@ -33,14 +34,12 @@ _wsj_bash() {
   read -ra args <<<"$line"
   [ -n "$word" ] || args+=("")
   COMPREPLY=()
-  if [ "${#args[@]}" -gt 2 ]; then
-    case "${args[1]}" in wt=* | env=*) args=("${args[0]}" "${args[@]:2}") ;; esac
-  elif [ "${#args[@]}" = 2 ]; then
-    COMPREPLY=($(compgen -W "$(_wsj_words environments)" -- "$word"))
-  fi
+  while [ "${#args[@]}" -gt 2 ]; do
+    case "${args[1]}" in wt=* | env=* | code=*) args=("${args[0]}" "${args[@]:2}") ;; *) break ;; esac
+  done
 
   if [ "${#args[@]}" = 2 ]; then
-    COMPREPLY+=($(compgen -W "$(_wsj_words commands)" -- "$word"))
+    COMPREPLY=($(compgen -W "$(_wsj_words selections) $(_wsj_words commands)" -- "$word"))
   elif [ "${args[1]}" = exec ]; then
     [ "${#args[@]}" != 3 ] || COMPREPLY=($(compgen -c -- "$word"))
   elif [ "${args[1]}" = worktree ] && [ "${#args[@]}" -gt 3 ]; then
@@ -75,15 +74,14 @@ _wsj_bash() {
 }
 
 _wsj_zsh() {
+  while [ "$CURRENT" -gt 2 ]; do
+    case "${words[2]}" in
+      wt=* | env=* | code=*) words=("${words[1]}" "${words[@]:2}"); CURRENT=$((CURRENT - 1)) ;;
+      *) break ;;
+    esac
+  done
   if [ "$CURRENT" = 2 ]; then
-    compadd -- $(_wsj_words commands | xargs -n 1) $(_wsj_words environments)
-    return
-  fi
-  case "${words[2]}" in
-    wt=* | env=*) words=("${words[1]}" "${words[@]:2}"); CURRENT=$((CURRENT - 1)) ;;
-  esac
-  if [ "$CURRENT" = 2 ]; then
-    compadd -- $(_wsj_words commands | xargs -n 1)
+    compadd -- $(_wsj_words commands | xargs -n 1) $(_wsj_words selections)
     return
   elif [ "${words[2]}" = exec ]; then
     words=("${words[@]:2}")

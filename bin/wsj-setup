@@ -765,7 +765,7 @@ create_worktrees() {
         report SKIP "changes in $checkout of $from_name that are not committed, they are not copied"
       fi
     done
-    run_quietly ADD "git worktrees in $directory, from $from_name" bin/worktree "$worktree" "$worktree" "$from"
+    run_quietly ADD "git worktrees in $directory, from $from_name" "$bin/worktree" "$worktree" "$worktree" "$from"
   else
     report OK "git worktrees in $directory exist"
   fi
@@ -953,9 +953,8 @@ set_up_venv() {
 
 # bin_db <arguments...>, in the directory of the caller, because file= and dir= can be relative
 bin_db() (
-  root=$PWD
   cd "$called_from"
-  "$root/bin/wsj-exec" "$root/bin/wsj-db" "$@"
+  "$bin/wsj-exec" "$bin/wsj-db" "$@"
 )
 
 # Stops the setup before it creates something if --db-from is wrong
@@ -1003,9 +1002,9 @@ copy_db_source() {
 write_envrc() {
   file=$directory/.envrc
   content='# Written by bin/wsj-setup, for direnv. The values are in shell/host-env.sh
-watch_file .env wsjrdp_scripts/.venv/pyvenv.cfg ../../.host-env.local ../../.ruby-version
-watch_file ../../shell/host-env.sh ../../shell/environment.sh
-source ../../shell/host-env.sh
+watch_file .env wsjrdp_scripts/.venv/pyvenv.cfg ../../.host-env.local wsj27-anmeldung/.ruby-version
+watch_file wsj27-anmeldung/shell/host-env.sh wsj27-anmeldung/shell/environment.sh
+source wsj27-anmeldung/shell/host-env.sh
 load_host_env "$(cd ../.. && pwd -P)" "$PWD"
 source_env_if_exists ../../.envrc.local'
   if [ -e "$file" ] && [ "$(cat "$file")" = "$content" ]; then
@@ -1166,7 +1165,7 @@ start_app() {
   url=http://$2:$(port DEV_RAILS_PORT)
   echo
   if [ $start = yes ]; then
-    (cd "$1" && "$main_directory/bin/hit" up) || fail "the app does not start"
+    (cd "$1" && "$bin/hit" up) || fail "the app does not start"
     printf '%s\n' "The app starts at $(link "$url"). The first start takes some minutes"
   else
     path=$(relative_path "$called_from" "$main_directory")
@@ -1333,15 +1332,8 @@ request_offset() {
   requested_offset=$1
 }
 
-# The copy in worktrees/<name> cannot set up anything, so use the one of the main checkout
-here=$(cd "$(dirname "$0")/.." && pwd -P)
-case "$here" in
-  */worktrees/*/wsj27-anmeldung)
-    main_setup=${here%/worktrees/*}/bin/wsj-setup
-    [ -x "$main_setup" ] || fail "this is a part of a worktree, and $main_setup does not exist"
-    exec "$main_setup" "$@"
-    ;;
-esac
+# The programs of this checkout. In worktrees/<name>/wsj27-anmeldung, it is not the main one
+bin=$(CDPATH='' cd "$(dirname "$0")" && /bin/pwd -P)
 
 pull=no cache=yes build=yes start=no requested_offset= worktree= selected=no
 login_person= impersonate_delay= requested_from= db_from= seed_data=no
@@ -1426,8 +1418,9 @@ while [ $# -gt 0 ]; do
 done
 
 show_help_hint
-called_from=$(pwd -P)
-CDPATH='' cd "$(dirname "$0")/.."
+called_from=$(/bin/pwd -P)
+checkout=${bin%/bin}
+CDPATH='' cd "${checkout%/worktrees/*/wsj27-anmeldung}"
 # Without --worktree, the directory of the caller selects the environment
 if [ $selected = no ]; then
   inside=${called_from#"$(pwd -P)"/worktrees/}
