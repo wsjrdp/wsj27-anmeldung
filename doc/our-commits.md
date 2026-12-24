@@ -18,6 +18,7 @@ commits on top of it. The list helps to decide what to keep when we rebase onto 
 | Give each worktree its own docker setup … | `docker-compose.worktree.yml`: images, gems, `docker/` and `docker-compose.yml` of a worktree do not affect other environments | Never |
 | Use the wsj scripts of the selected environment … | `bin/wsj*`, `shell/`: a worktree uses its own version, `code=<name>` selects another one | Never |
 | Add Mailpit as an alternative … | `mailpit` in `docker-compose.yml`, `--smtp-server` in `wsj setup` | Upstream uses Mailpit |
+| Make Mailpit the default … | Mailcatcher is the alternative. The full version number of Mailpit gives everybody the same image. `wsj setup` also allows the `.envrc` in `worktrees/<name>/wsj27-anmeldung` | Upstream uses Mailpit. Keep the part for `.envrc` |
 
 Changes without a comment in the file:
 

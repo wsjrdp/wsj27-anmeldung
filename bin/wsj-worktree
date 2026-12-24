@@ -52,7 +52,7 @@ the first free number.
   --dev-env-id <number>
                     use this number, 1 to 6
   --smtp-server <name>
-                    mailcatcher (the default) or mailpit
+                    mailpit (the default) or mailcatcher
 
 The other options of wsj setup work too, see wsj setup --help. Example:
 
