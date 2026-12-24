@@ -21,6 +21,7 @@
 /.worktrees-config
 /wsjrdp_scripts
 /.env
+/docker-compose.override.yml
 /.envrc.local
 /.host-env.local
 /.venv

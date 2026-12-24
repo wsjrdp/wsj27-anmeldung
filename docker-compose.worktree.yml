@@ -1,0 +1,37 @@
+# What differs in the environment of a worktree. Paths start in worktrees/<name>/wsj27-anmeldung
+# These need an entry here: services that mount . or a path with DEV_CHECKOUT, images wsj27-anmeldung/*, and
+# external volumes
+x-rails: &rails
+  image: wsj27-anmeldung/rails:${COMPOSE_PROJECT_NAME}
+  volumes:
+    # The git worktrees need the repositories in the main checkout
+    - ../../..:/usr/src/app
+    - ./docker:/usr/src/app/docker
+    - ../hitobito_wsjrdp_2027:/app-src/vendor/wagons/hitobito_wsjrdp_2027
+    # All environments share the login of the AI agents and the history of the console
+    - ../../../docker/rails/home/.claude:/home/developer/.claude
+    - ../../../docker/rails/home/.local:/home/developer/.local
+    - ../../../docker/rails/home/.config:/home/developer/.config
+
+services:
+  rails: *rails
+  rails_test: *rails
+  agent: *rails
+  worker: *rails
+
+  webpack:
+    image: wsj27-anmeldung/rails:${COMPOSE_PROJECT_NAME}
+    volumes:
+      - ../../..:/usr/src/app
+      - ./docker:/usr/src/app/docker
+
+  mailcatcher:
+    image: wsj27-anmeldung/mailcatcher:${COMPOSE_PROJECT_NAME}
+
+volumes:
+  hitobito_bundle:
+    external: false
+    name: ${COMPOSE_PROJECT_NAME}_hitobito_bundle
+  hitobito_yarn_cache:
+    external: false
+    name: ${COMPOSE_PROJECT_NAME}_hitobito_yarn_cache

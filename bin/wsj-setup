@@ -21,7 +21,6 @@ SCRIPTS_COMITISH=main
 MAIN_WAGON=$WAGON
 SETTINGS=config/dev_only_settings.local.yml
 IMAGE_PREFIX=wsj27-anmeldung
-BUILT_IMAGES="rails mailcatcher"
 EXTERNAL_VOLUMES="hitobito_bundle hitobito_yarn_cache"
 DEV_DATABASE=hitobito_development
 # The first version that follows a .venv file (PEP 832)
@@ -38,7 +37,8 @@ and builds the docker images. You can run it again at any time.
 
   --worktree <name>
               create git worktrees of all repositories in worktrees/<name>, on
-              the branch <name>, with containers and a database of their own.
+              the branch <name>, with images, containers and a database of
+              their own.
               Needs --dev-env-id the first time. To create one, it is easier
               to use wsj worktree new. In the directory of a worktree, this
               worktree is the default. "main" is the main environment
@@ -72,6 +72,7 @@ and builds the docker images. You can run it again at any time.
 EOF
 }
 
+tab=$(printf '\t')
 terminal=no
 if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then terminal=yes; fi
 
@@ -183,9 +184,37 @@ main_project() (
   echo "$name"
 )
 
+# The checkout with the docker setup of this environment. A branch without docker-compose.worktree.yml
+# uses the one of the main checkout
+select_docker_files() {
+  docker_files=.
+  [ -n "$worktree" ] || return 0
+  own=$directory/wsj27-anmeldung
+  # Before the first setup, it is still in the source
+  [ -e "$own" ] || own=$(source_checkout wsj27-anmeldung)
+  [ ! -e "$own/docker-compose.worktree.yml" ] || docker_files=$own
+}
+
+has_own_docker_files() { [ "$docker_files" = "$directory/wsj27-anmeldung" ]; }
+
+# check_image_options, --pull and --no-cache need images of this environment
+check_image_options() {
+  [ $pull = yes ] || [ $cache = no ] || return 0
+  docker info >/dev/null 2>&1 || fail "--pull and --no-cache need docker, but docker is not running"
+  if [ -e "$directory/wsj27-anmeldung" ]; then
+    ! has_own_docker_files || return 0
+  else
+    commit=refs/heads/$worktree
+    git show-ref --quiet --verify "$commit" || commit=$(git -C "$(source_checkout wsj27-anmeldung)" rev-parse HEAD)
+    ! git cat-file -e "$commit:docker-compose.worktree.yml" 2>/dev/null || return 0
+  fi
+  fail "the branch of wsj27-anmeldung for $worktree has no docker-compose.worktree.yml, so it uses the images of the" \
+    "main environment. To update them, use --worktree=main"
+}
+
 # Lines like DEV_RAILS_PORT=13000: the default ports of docker-compose.yml plus the offset
 ports_with_offset() {
-  sed -n 's/.*\${\(DEV_[A-Z_]*_PORT\):-\([0-9][0-9]*\)}.*/\1 \2/p' docker-compose.yml | sort -u |
+  sed -n 's/.*\${\(DEV_[A-Z_]*_PORT\):-\([0-9][0-9]*\)}.*/\1 \2/p' "$docker_files/docker-compose.yml" | sort -u |
     while read -r name port; do
       echo "$name=$((port + $1))"
     done
@@ -516,19 +545,33 @@ ask_for_overrides() {
   fi
 }
 
-# The images in the FROM lines of our Dockerfiles, and the images that compose uses unchanged
-base_images() {
-  for name in $BUILT_IMAGES; do
-    ruby_version=$(sed -n 's/^ARG RUBY_VERSION="\(.*\)"$/\1/p' "docker/$name/Dockerfile")
-    sed -n "s/^FROM \([^ ]*\).*/\1/p" "docker/$name/Dockerfile" |
-      sed "s/\${RUBY_VERSION}/$ruby_version/"
-  done
-  docker compose config --images | grep -v "^$IMAGE_PREFIX/"
+# built_services <directory of the environment>, one service for each image that we build, with the image and the
+# directory of the Dockerfile
+built_services() {
+  compose_in "$1" config | awk '
+    /^[^ ]/ { in_services = ($0 == "services:") }
+    !in_services { next }
+    /^  [^ ]/ { service = $1; sub(/:$/, "", service); image = context = "" }
+    /^    image: / { image = $2 }
+    /^      context: / { context = $0; sub(/^ *context: /, "", context) }
+    image && context && !seen[image]++ { print service "\t" image "\t" context }'
 }
 
-# Without a local copy of the base image, each build asks the registry and can get a newer one
+# base_images <directory of the environment>, the images in the FROM lines of our Dockerfiles, and those
+# that compose uses unchanged
+base_images() {
+  built_services "$1" | while IFS="$tab" read -r _ _ context; do
+    ruby_version=$(sed -n 's/^ARG RUBY_VERSION="\(.*\)"$/\1/p' "$context/Dockerfile")
+    sed -n "s/^FROM \([^ ]*\).*/\1/p" "$context/Dockerfile" |
+      sed "s/\${RUBY_VERSION}/$ruby_version/"
+  done
+  compose_in "$1" config --images | grep -v "^$IMAGE_PREFIX/"
+}
+
+# pull_base_images <directory of the environment>. Without a local copy of the base image, each build
+# asks the registry and can get a newer one
 pull_base_images() {
-  images=$(base_images | sort -u)
+  images=$(base_images "$1" | sort -u)
   for image in $images; do
     if [ $pull = no ] && docker image inspect "$image" >/dev/null 2>&1; then
       report OK "image $image exists"
@@ -549,14 +592,60 @@ create_volumes() {
   done
 }
 
+# build_images <directory of the environment>
 build_images() {
-  for name in $BUILT_IMAGES; do
+  services=$(built_services "$1")
+  while IFS="$tab" read -r service image _; do
     if [ $cache = yes ]; then
-      run_quietly BUILD "$IMAGE_PREFIX/$name" docker compose build "$name"
+      run_quietly BUILD "$image" compose_in "$1" build "$service"
     else
-      run_quietly BUILD "$IMAGE_PREFIX/$name" docker compose build --no-cache "$name"
+      run_quietly BUILD "$image" compose_in "$1" build --no-cache "$service"
     fi
-  done
+  done <<EOF
+$services
+EOF
+}
+
+# The volume with the gems of the environment in $from
+source_bundle_volume() (
+  bundle=
+  if [ "$from" != . ]; then
+    env_file=$from/.env
+    bundle=$(env_value COMPOSE_PROJECT_NAME)_hitobito_bundle
+  fi
+  if [ -n "$bundle" ] && docker volume inspect "$bundle" >/dev/null 2>&1; then
+    echo "$bundle"
+  else
+    echo hitobito_bundle
+  fi
+)
+
+# copy_gems <directory of the environment>, so that the first start does not install all of them. Only once:
+# later, the environment can need other gems. An interrupted copy is repeated
+copy_gems() {
+  config=.worktrees-config/$worktree
+  ! grep -qx 'GEMS=copied' "$config" || return 0
+  bundle=$(source_bundle_volume)
+  own_project=$(env_value COMPOSE_PROJECT_NAME)
+  copy_name=$own_project-copy-gems
+  docker volume inspect "$bundle" >/dev/null 2>&1 || return 0
+  # An interrupted setup does not stop it
+  docker rm -f "$copy_name" >/dev/null 2>&1 || :
+  # shellcheck disable=SC2016 # the shell in the container expands it
+  if in_rails_container "$1" '[ -n "$(ls -A /opt/bundle)" ] && [ ! -e /opt/bundle/.copying ]' 2>/dev/null; then
+    report OK "the gems of this environment exist"
+  else
+    # Not with docker compose: it uses the name of the source for the volume of this environment. With the
+    # labels, a removal of the environment finds the container
+    run_quietly ADD "copy of the gems in $bundle" docker run --rm --network none --user root \
+      --name "$copy_name" --label "com.docker.compose.project=$own_project" \
+      --label com.docker.compose.oneoff=True \
+      --volume "$bundle:/source:ro" --volume "${own_project}_hitobito_bundle:/opt/bundle" \
+      --entrypoint bash "$IMAGE_PREFIX/rails:$own_project" -c '
+        if [ -e /source/.copying ]; then echo "The gems are incomplete, run wsj setup there first"; exit 1; fi
+        touch /opt/bundle/.copying && cp -a /source/. /opt/bundle/ && rm /opt/bundle/.copying'
+  fi
+  echo GEMS=copied >>"$config"
 }
 
 # yaml_value <file> <key> <default>
@@ -682,27 +771,68 @@ create_worktrees() {
   fi
 }
 
-# With these files, docker compose finds the environment from each directory in worktrees/<name>
-write_compose_files() {
-  write_file "$directory/docker-compose.yml" <<EOF
+own_compose_file() {
+  cat <<EOF
+# Written by bin/wsj-setup. The ports and names are in .env
+include:
+  - path:
+      - wsj27-anmeldung/docker-compose.yml
+      - wsj27-anmeldung/docker-compose.worktree.yml
+    project_directory: wsj27-anmeldung
+    env_file: .env
+EOF
+}
+
+shared_compose_file() {
+  cat <<EOF
 # Written by bin/wsj-setup. The differences to the main environment are in .env
 include:
   - path: ../../docker-compose.yml
     project_directory: ../..
     env_file: .env
 EOF
-  # This directory has a docker-compose.yml of its own. Without .env, its project name would be the
-  # one of the main environment
-  write_file "$directory/wsj27-anmeldung/.env" <<EOF
-COMPOSE_FILE=../docker-compose.yml
-COMPOSE_PROJECT_NAME=$project
-EOF
+}
+
+# With these files, docker compose finds the environment from each directory in worktrees/<name>
+write_compose_files() {
+  file=$directory/docker-compose.yml
+  if has_own_docker_files; then content=$(own_compose_file); else content=$(shared_compose_file); fi
+  actual=$(cat "$file" 2>/dev/null || :)
+  case "$actual" in
+    "$content") report OK "$file exists" ;;
+    "" | "$(own_compose_file)" | "$(shared_compose_file)")
+      printf '%s\n' "$content" >"$file"
+      report ADD "$file, uses the docker setup in $docker_files"
+      ;;
+    *) report DIFF "$file is not the expected version. To replace it, delete it and run this script again" ;;
+  esac
+  link_compose_files "$directory/wsj27-anmeldung"
+}
+
+# link_compose_files <directory>. This directory has a docker-compose.yml of its own. docker compose finds it
+# from the subdirectories too, and must not use the names and ports of the main environment
+link_compose_files() {
+  old_env="COMPOSE_FILE=../docker-compose.yml
+COMPOSE_PROJECT_NAME=$project"
+  if [ -e "$1/.env" ] && [ ! -L "$1/.env" ] && [ "$(cat "$1/.env")" != "$old_env" ]; then
+    report DIFF "$1/.env is not the expected version. To replace it, delete it and run this script again"
+  elif has_own_docker_files; then
+    ln -sfn ../.env "$1/.env"
+    ln -sfn docker-compose.worktree.yml "$1/docker-compose.override.yml"
+    report OK "$1/.env and docker-compose.override.yml are links to the files of this environment"
+  else
+    rm -f "$1/.env"
+    [ ! -L "$1/docker-compose.override.yml" ] || rm "$1/docker-compose.override.yml"
+    printf '%s\n' "$old_env" >"$1/.env"
+    report OK "$1/.env uses ../docker-compose.yml"
+  fi
 }
 
 # These values are needed to clean up if somebody deletes $directory by hand
 write_worktree_config() {
   config=.worktrees-config/$worktree
   branch=$(sed -n 's/^BRANCH=//p' "$config" 2>/dev/null || :)
+  gems=$(grep -x 'GEMS=copied' "$config" 2>/dev/null || :)
   mkdir -p .worktrees-config
   cat >"$config" <<EOF
 # Written by bin/wsj-setup and bin/worktree, do not edit it
@@ -710,7 +840,8 @@ BRANCH=${branch:-$worktree}
 COMPOSE_PROJECT_NAME=$(env_value COMPOSE_PROJECT_NAME)
 DEV_ENV_ID=$(env_value DEV_ENV_ID)
 DEV_PORT_OFFSET=$(env_value DEV_PORT_OFFSET)
-FROM=$from
+FROM=$from${gems:+
+$gems}
 EOF
 }
 
@@ -841,8 +972,8 @@ check_db_source() {
 # database with data is replaced
 prepare_db_copy() {
   [ -n "$db_from" ] || return 0
-  # Only the main environment builds the images
-  if [ -n "$worktree" ] && ! docker image inspect "$IMAGE_PREFIX/rails" >/dev/null 2>&1; then
+  if [ -n "$worktree" ] && ! has_own_docker_files &&
+    ! docker image inspect "$IMAGE_PREFIX/rails" >/dev/null 2>&1; then
     fail "--db-from needs the docker images. Run bin/wsj wt=main setup first"
   fi
   bin_db copy --dry-run "$db_from" "dir=$(cd "$1" && pwd -P)" >/dev/null || exit 1
@@ -963,12 +1094,18 @@ set_up_worktree() {
   new=no settings_copied=no database_copied=no
   [ -e "$directory/$MAIN_WAGON" ] || new=yes
 
+  select_docker_files
+  check_image_options
   mkdir -p "$directory"
   lock_env_ids
   set_ports
   unlock_env_ids
   set_env "COMPOSE_PROJECT_NAME=$project" "DEV_CHECKOUT=$directory" "RAILS_UID=$(id -u)"
   create_worktrees
+  select_docker_files
+  # The branch can have services that the source does not have
+  # shellcheck disable=SC2046 # one argument for each line
+  set_env $(missing_settings $(ports_with_offset "$(current_offset)"))
   write_compose_files
   write_worktree_config
   allow_root_envrc
@@ -989,6 +1126,11 @@ set_up_worktree() {
 
   if [ $build = yes ] && docker info >/dev/null 2>&1; then
     echo
+    if has_own_docker_files; then
+      pull_base_images "$directory"
+      build_images "$directory"
+      copy_gems "$directory"
+    fi
     if [ -n "$db_from" ]; then
       copy_db_source "$directory"
     elif [ $seed_data = no ]; then
@@ -996,6 +1138,8 @@ set_up_worktree() {
       copy_database "$directory"
     fi
     check_database "$directory"
+  elif [ $build = yes ]; then
+    report SKIP "images, gems and database: docker is not running. Start it and run this script again"
   fi
   [ $settings_copied = no ] || [ -n "$login_person" ] || check_login_person
   set_up_dev_settings
@@ -1095,8 +1239,8 @@ database_state() {
   [ $started = no ] || compose_in "$1" stop postgres >/dev/null 2>&1 || :
 }
 
-# seed_volume <directory> <command>, runs it where the start script keeps its marker files
-seed_volume() {
+# in_rails_container <directory> <command>, without a start of the app
+in_rails_container() {
   compose_in "$1" run --rm --no-deps -T --entrypoint bash rails -c "$2" </dev/null
 }
 
@@ -1123,15 +1267,15 @@ transfer_database() {
   has_tables "$1" "$copy"
 
   # bin/agent does not start if the database is a dump
-  marker=$(seed_volume "$from" "if [ -e /seed/dump-in-$DEV_DATABASE ]; then echo yes; else echo no; fi")
+  marker=$(in_rails_container "$from" "if [ -e /seed/dump-in-$DEV_DATABASE ]; then echo yes; else echo no; fi")
   case "$marker" in
-    yes) seed_volume "$1" "date > /seed/dump-in-$DEV_DATABASE" ;;
+    yes) in_rails_container "$1" "date > /seed/dump-in-$DEV_DATABASE" ;;
     no) ;;
     *) echo "cannot read the seed volume of $from_name"; exit 1 ;;
   esac
   query "$1" postgres "drop database if exists $DEV_DATABASE"
   query "$1" postgres "alter database $copy rename to $DEV_DATABASE"
-  seed_volume "$1" "date > /seed/done-$DEV_DATABASE"
+  in_rails_container "$1" "date > /seed/done-$DEV_DATABASE"
 }
 
 # copy_database <directory>, only into an environment without a database
@@ -1139,7 +1283,7 @@ copy_database() {
   [ "$(database_state "$1")" = empty ] || return 0
   if [ "$(database_state "$from")" != filled ]; then
     report SKIP "copy of the database: $from_name has none"
-  elif ! docker image inspect "$IMAGE_PREFIX/rails" >/dev/null 2>&1; then
+  elif ! has_own_docker_files && ! docker image inspect "$IMAGE_PREFIX/rails" >/dev/null 2>&1; then
     report SKIP "copy of the database: the images do not exist. Run bin/wsj wt=main setup"
   else
     run_quietly ADD "copy of the database of $from_name" transfer_database "$1"
@@ -1162,8 +1306,8 @@ set_up_docker() {
     report SKIP "docker images: docker is not running. Start it and run this script again"
   else
     create_volumes
-    pull_base_images
-    build_images
+    pull_base_images .
+    build_images .
     copy_db_source .
     check_database .
   fi
@@ -1201,7 +1345,7 @@ esac
 
 pull=no cache=yes build=yes start=no requested_offset= worktree= selected=no
 login_person= impersonate_delay= requested_from= db_from= seed_data=no
-env_file=.env
+env_file=.env docker_files=.
 while [ $# -gt 0 ]; do
   # Read --option=value like --option value
   case "$1" in
@@ -1310,10 +1454,6 @@ fi
 
 if [ -n "$worktree" ] && [ "$requested_offset" = 0 ]; then
   fail "--worktree does not fit together with --dev-env-id=0 or --port-offset=0: this is the main environment." \
-    "Use --worktree=main"
-fi
-if [ -n "$worktree" ] && { [ $pull = yes ] || [ $cache = no ]; }; then
-  fail "--worktree does not build images, so it does not fit together with --pull or --no-cache." \
     "Use --worktree=main"
 fi
 
