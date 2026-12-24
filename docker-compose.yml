@@ -24,7 +24,7 @@ services:
     environment:
       WEBPACKER_DEV_SERVER_HOST: webpack
       BUNDLE_GEMFILE: Gemfile.local
-      DEV_SMTP_SERVER: ${DEV_SMTP_SERVER:-mailcatcher}
+      DEV_SMTP_SERVER: ${DEV_SMTP_SERVER:-mailpit}
       DEV_SMTP_SERVER_VERSION: ${DEV_SMTP_SERVER_VERSION:-}
       #SKIP_SEEDS: 1
     ports:
@@ -114,7 +114,7 @@ services:
       SKIP_SEEDS: 1
       SKIP_BUNDLE_INSTALL: 1
       BUNDLE_GEMFILE: Gemfile.local
-      DEV_SMTP_SERVER: ${DEV_SMTP_SERVER:-mailcatcher}
+      DEV_SMTP_SERVER: ${DEV_SMTP_SERVER:-mailpit}
       DEV_SMTP_SERVER_VERSION: ${DEV_SMTP_SERVER_VERSION:-}
     depends_on:
       rails:
@@ -132,7 +132,7 @@ services:
   # Either mailcatcher or mailpit runs, the other one has the scale 0
   mailcatcher:
     image: wsj27-anmeldung/mailcatcher
-    scale: ${DEV_MAILCATCHER_SCALE:-1}
+    scale: ${DEV_MAILCATCHER_SCALE:-0}
     restart: unless-stopped
     build:
       context: ./docker/mailcatcher
@@ -145,8 +145,8 @@ services:
       timeout: 5s
 
   mailpit:
-    image: ghcr.io/axllent/mailpit:v1.28
-    scale: ${DEV_MAILPIT_SCALE:-0}
+    image: ghcr.io/axllent/mailpit:v1.35.1
+    scale: ${DEV_MAILPIT_SCALE:-1}
     restart: unless-stopped
     environment:
       MP_UI_BIND_ADDR: 0.0.0.0:1080

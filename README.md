@@ -4,7 +4,9 @@ This repository is the umbrella directory for the development of the
 registration system for the [German
 Contingent](https://www.worldscoutjamboree.de) to the World Scout
 Jamboree 2027 in Poland. It is a fork of
-[hitobito/development](https://github.com/hitobito/development).
+[hitobito/development](https://github.com/hitobito/development). See
+[Differences to hitobito/development](#differences-to-hitobitodevelopment)
+for the larger changes.
 
 ## Quickstart
 
@@ -376,8 +378,8 @@ These are the ports of the main environment. They are open only on `127.0.0.1`:
 | --- | --- | --- |
 | `DEV_RAILS_PORT` | 3000 | The app. It uses plain HTTP, so `https://` does not work |
 | `DEV_WEBPACK_PORT` | 3035 | Webpack |
-| `DEV_MAILCATCHER_PORT` | 1080 | Mailcatcher or Mailpit, shows the mails of the app |
-| `DEV_SMTP_PORT` | 1025 | SMTP of Mailcatcher or Mailpit |
+| `DEV_MAILCATCHER_PORT` | 1080 | Mailpit or Mailcatcher, shows the mails of the app |
+| `DEV_SMTP_PORT` | 1025 | SMTP of Mailpit or Mailcatcher |
 | `DEV_POSTGRES_PORT` | 5432 | PostgreSQL |
 | `DEV_POSTGRES_PORT_2` | none | Optional second port of PostgreSQL |
 
@@ -394,19 +396,19 @@ change it, otherwise docker compose creates a new, empty database.
 
 ### SMTP server
 
-The app sends its mails to Mailcatcher. You can use [Mailpit](https://mailpit.axllent.org) instead. It has the
-same ports:
+The app sends its mails to [Mailpit](https://mailpit.axllent.org). You can use
+[Mailcatcher](https://mailcatcher.me) instead. It has the same ports:
 
 ```bash
-wsj worktree new my-feature --smtp-server=mailpit    # in a new worktree
-wsj setup --smtp-server=mailpit && wsj up            # in an existing environment
-wsj setup --smtp-server=mailcatcher && wsj up        # back to Mailcatcher
+wsj worktree new my-feature --smtp-server=mailcatcher    # in a new worktree
+wsj setup --smtp-server=mailcatcher && wsj up            # in an existing environment
+wsj setup --smtp-server=mailpit && wsj up                # back to Mailpit
 ```
 
 - Each environment has its own choice. `wsj setup` writes it to `.env` as `DEV_SMTP_SERVER`, and
   `DEV_MAILCATCHER_SCALE` and `DEV_MAILPIT_SCALE` for docker compose. To change them, use `--smtp-server`.
 - `wsj setup` also writes the version to `.env`. The app can read both, for example
-  `ENV["DEV_SMTP_SERVER"]` = `mailpit` and `ENV["DEV_SMTP_SERVER_VERSION"]` = `1.28.0`. The version is empty until a
+  `ENV["DEV_SMTP_SERVER"]` = `mailpit` and `ENV["DEV_SMTP_SERVER_VERSION"]` = `1.35.1`. The version is empty until a
   setup with docker finds it.
 - The service and the container have the name of the SMTP server, for example `docker compose logs mailpit`. In
   the containers, the host name is always `mailcatcher`.
@@ -437,6 +439,19 @@ docker compose restart rails worker
 
 The containers run with the user id in `RAILS_UID`. `wsj setup` writes your user id to `.env`. A value in your
 shell takes precedence, so do not export it there.
+
+## Differences to hitobito/development
+
+These are the larger changes to the setup of [hitobito/development](https://github.com/hitobito/development):
+
+- **Mailpit instead of Mailcatcher.** The mails of the app are in Mailpit, at the same address
+  http://localhost:1080. To use Mailcatcher in an environment, run:
+
+  ```bash
+  wsj setup --smtp-server=mailcatcher && wsj up
+  ```
+
+  The environment keeps this choice. See [SMTP server](#smtp-server) for the details.
 
 ## More documentation
 

@@ -61,7 +61,7 @@ and builds the docker images. You can run it again at any time.
               the wait for the impersonation button, 0 for no wait
   --smtp-server <name>
               the server that gets the mails of the app and shows them:
-              mailcatcher (the default) or mailpit. Both use the same ports
+              mailpit (the default) or mailcatcher. Both use the same ports
   --db-from <source>
               replace the development database with a copy of <source>: prod,
               wt=<name>, env=<number>, dir=<path> or file=<path>, like in
@@ -182,21 +182,26 @@ put_env() {
   done
 }
 
+has_mailpit() { grep -q DEV_MAILPIT_SCALE "$docker_files/docker-compose.yml"; }
+
+# Older branches have only mailcatcher
+default_smtp_server() { if has_mailpit; then echo mailpit; else echo mailcatcher; fi; }
+
 check_smtp_server() {
   [ "$smtp_server" = mailpit ] || return 0
-  grep -q DEV_MAILPIT_SCALE "$docker_files/docker-compose.yml" ||
+  has_mailpit ||
     fail "$docker_files/docker-compose.yml has no mailpit. Update the branch of wsj27-anmeldung"
 }
 
 # Write the SMTP server to $env_file. Without --smtp-server, it stays as it is
 set_smtp_server() {
   old_smtp_server=$(env_value DEV_SMTP_SERVER)
-  smtp_server=${smtp_server:-${old_smtp_server:-mailcatcher}}
+  smtp_server=${smtp_server:-${old_smtp_server:-$(default_smtp_server)}}
   check_smtp_server
   case "$smtp_server" in
     mailcatcher) put_env DEV_SMTP_SERVER=mailcatcher DEV_MAILCATCHER_SCALE=1 DEV_MAILPIT_SCALE=0 ;;
     mailpit) put_env DEV_SMTP_SERVER=mailpit DEV_MAILCATCHER_SCALE=0 DEV_MAILPIT_SCALE=1 ;;
-    *) fail "DEV_SMTP_SERVER in $env_file is $smtp_server, expected mailcatcher or mailpit" ;;
+    *) fail "DEV_SMTP_SERVER in $env_file is $smtp_server, expected mailpit or mailcatcher" ;;
   esac
   [ "$old_smtp_server" = "$smtp_server" ] || put_env DEV_SMTP_SERVER_VERSION=
   report OK "the SMTP server is $smtp_server"
@@ -913,25 +918,26 @@ direnv_state() {
   esac
 }
 
-# Allow .envrc in the root for direnv. It runs as code, so allow only the committed version
-allow_root_envrc() {
+# allow_committed_envrc <checkout>. Its .envrc runs as code, so allow only the committed version
+allow_committed_envrc() {
   command -v direnv >/dev/null 2>&1 || return 0
-  [ -e .envrc ] || return 0
-  case "$(direnv_state .)" in
+  [ -e "$1/.envrc" ] || return 0
+  if [ "$1" = . ]; then file=.envrc; else file=$1/.envrc; fi
+  case "$(direnv_state "$1")" in
     allowed)
-      report OK ".envrc is already allowed for direnv"
+      report OK "$file is already allowed for direnv"
       return
       ;;
     denied)
-      report SKIP ".envrc is denied for direnv. To allow it, run: direnv allow"
+      report SKIP "$file is denied for direnv. To allow it, run: direnv allow $1"
       return
       ;;
   esac
-  if git show HEAD:.envrc 2>/dev/null | cmp -s - .envrc; then
-    direnv allow .
-    report ADD ".envrc is now allowed for direnv"
+  if git -C "$1" show HEAD:.envrc 2>/dev/null | cmp -s - "$1/.envrc"; then
+    direnv allow "$1"
+    report ADD "$file is now allowed for direnv"
   else
-    report SKIP ".envrc is not the committed version. Check it, then run: direnv allow"
+    report SKIP "$file is not the committed version. Check it, then run: direnv allow $1"
   fi
 }
 
@@ -1168,8 +1174,9 @@ set_up_worktree() {
   set_smtp_server
   write_compose_files
   write_worktree_config
-  allow_root_envrc
+  allow_committed_envrc .
   write_envrc
+  allow_committed_envrc "$directory/wsj27-anmeldung"
   # 127.0.0.1, because the cookies of localhost belong to the main environment
   warn_about_production_config "$directory/$SCRIPTS"
   write_scripts_config "$directory/$SCRIPTS" 127.0.0.1
@@ -1454,7 +1461,7 @@ while [ $# -gt 0 ]; do
     --smtp-server)
       case "${2:-}" in
         mailcatcher | mailpit) smtp_server=$2 ;;
-        *) fail "--smtp-server needs mailcatcher or mailpit" ;;
+        *) fail "--smtp-server needs mailpit or mailcatcher" ;;
       esac
       shift
       ;;
@@ -1546,7 +1553,7 @@ set_env "COMPOSE_PROJECT_NAME=$(main_project)"
 set_env "RAILS_UID=$(id -u)"
 set_ports
 set_smtp_server
-allow_root_envrc
+allow_committed_envrc .
 
 if [ -e hitobito/.git ]; then
   compare_branch "$CORE_COMITISH" hitobito
