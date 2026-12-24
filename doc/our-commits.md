@@ -16,6 +16,7 @@ commits on top of it. The list helps to decide what to keep when we rebase onto 
 | Add the Emacs setup … | `doc/emacs`: ruby-lsp for the core and the wagon | Never |
 | Add the command wsj … | `bin/wsj*`, `shell/`, `.bin/`: environments, worktrees, copies of databases, tools on the host. The containers see `wsjrdp_scripts` | Never |
 | Give each worktree its own docker setup … | `docker-compose.worktree.yml`: images, gems, `docker/` and `docker-compose.yml` of a worktree do not affect other environments | Never |
+| Use the wsj scripts of the selected environment … | `bin/wsj*`, `shell/`: a worktree uses its own version, `code=<name>` selects another one | Never |
 
 Changes without a comment in the file:
 

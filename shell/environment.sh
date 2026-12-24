@@ -11,7 +11,8 @@ main_checkout() {
 # environment_dir <main checkout>, the project directory for docker compose
 environment_dir() {
   local here rest
-  here="$(pwd -P)"
+  # Not the builtin pwd: on macOS, it keeps upper and lower case as in the cd before
+  here="$(/bin/pwd -P)"
   rest="${here#"$1"/worktrees/}"
   if [ "$rest" != "$here" ] && [ -f "$1/worktrees/${rest%%/*}/docker-compose.yml" ]; then
     echo "$1/worktrees/${rest%%/*}"

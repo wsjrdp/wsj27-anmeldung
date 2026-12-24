@@ -10,12 +10,12 @@ set -euo pipefail
 unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES ${!DEV_@}
 
 start_dir="$PWD"
-root="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)"
-source "$root/shell/environment.sh"
-root="$(main_checkout "$root")"
-source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../shell/find-environment.sh"
+own_root="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+source "$own_root/shell/environment.sh"
+root="$(main_checkout "$own_root")"
+source "$own_root/shell/find-environment.sh"
 scripts="$root/wsjrdp_scripts"
-source "$root/docker/postgres.env"
+source "$own_root/docker/postgres.env"
 database="$POSTGRES_DB"
 marker="/seed/dump-in-$database"
 
@@ -384,7 +384,7 @@ case "$command" in
   c | console)
     case "${1:-}" in -h | --help) usage; exit ;; esac
     cd "$start_dir"
-    exec "$root/bin/hit" db console
+    exec "$own_root/bin/hit" db console
     ;;
   _places) list_places ;;
   _check_source) check_source "$@" ;;

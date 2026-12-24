@@ -40,7 +40,8 @@ If your working directory is under `/usr/src/app`, you are inside the container.
 
   Use `bash -c`, not `zsh -c`: zsh reads `~/.zshenv`, which can change the `PATH`.
   Without `wt=`, the environment of the current directory is used. A path in the command starts in the
-  directory of the environment.
+  directory of the environment. The scripts come from the checkout of this environment, or with `code=<name>`
+  from another worktree.
 - `bin/` contains programs, `shell/` the files that a shell or a script sources.
 - `wsj <name>` runs `bin/wsj-<name>`. Add new commands as such a program with a line `# Summary: ...`,
   not to `bin/hit`, which belongs to upstream. `.bin/` contains only the links for the `PATH`.
@@ -63,7 +64,7 @@ If your working directory is under `/usr/src/app`, you are inside the container.
 - Tell the user the number and the address of the environment that you use. Read the ports from its
   `.env`.
 - `worktrees/<name>` has images, gems, containers and a database of its own (see `README.md`). To change
-  `docker/` or `docker-compose.yml`, use a worktree: its containers use the files in
+  `docker/`, `docker-compose.yml`, `bin/` or `shell/`, use a worktree: its containers and `wsj` use the files in
   `worktrees/<name>/wsj27-anmeldung`. `bin/hit`,
   `bin/agent` and `docker compose` select the environment by the current directory, so check it
   before you change or delete data. The worktree of this repository is
