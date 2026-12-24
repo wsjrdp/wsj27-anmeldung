@@ -1,10 +1,321 @@
-# Development of the WSJ27 registration
+# Development of the WSJRDP 2027 Registration System
 
-This repository is the umbrella directory for the development of the registration for the
-[German Contingent](https://www.worldscoutjamboree.de) to the World Scout Jamboree 2027. It is a fork
-of [hitobito/development](https://github.com/hitobito/development).
+This repository is the umbrella directory for the development of the
+registration system for the [German
+Contingent](https://www.worldscoutjamboree.de) to the World Scout
+Jamboree 2027 in Poland. It is a fork of
+[hitobito/development](https://github.com/hitobito/development).
 
-`bin/setup-wsj27` clones these repositories into it:
+## Quickstart
+
+1. Install the prerequisites for [Linux](#linux), [macOS](#macos) or
+   [Windows with WSL2](#windows-with-wsl2).
+2. Clone this repository:
+
+   ```bash
+   git clone git@github.com:wsjrdp/wsj27-anmeldung.git
+   cd wsj27-anmeldung
+   ```
+
+3. Set it up and start the app, with one of these commands:
+
+   - **With a copy of the production database.** You need SSH access to the production server and the file
+     `config-prod.yml`, ask the team for both. You also need uv and the PostgreSQL tools.
+
+     **`config-prod.yml` contains production secrets. Save it only as
+     `~/.config/wsjrdp_scripts/config-prod.yml`, never in this checkout or in `wsjrdp_scripts/`:** the
+     containers and the AI agents can read all files there.
+
+     ```bash
+     mkdir -p ~/.config/wsjrdp_scripts
+     chmod 700 ~/.config/wsjrdp_scripts
+     mv ~/Downloads/config-prod.yml ~/.config/wsjrdp_scripts/    # from the place where you saved it
+     chmod 600 ~/.config/wsjrdp_scripts/config-prod.yml
+     ```
+
+     Then run:
+
+     ```bash
+     bin/wsj-setup --db-from=prod --start
+     ```
+
+   - **Without production data.** The database then contains only the seed data. You can
+     [copy the production database](#copy-databases-also-from-production) later.
+
+     ```bash
+     bin/wsj-setup --start
+     ```
+
+The first start takes some minutes. Then the app runs at http://localhost:3000. A copy of the
+production database contains personal data of real people, so do not share it. The AI agents of
+`wsj agent` do not start with it. If a `config-prod.yml` is in `wsjrdp_scripts/`, `wsj setup` shows a
+warning, and `wsj agent` asks before it starts.
+
+Without an SSH key at GitHub, clone `https://github.com/wsjrdp/wsj27-anmeldung.git`. `bin/wsj-setup` then
+clones the other repositories over HTTPS too.
+
+All further examples use the command `wsj`, see [The command wsj](#the-command-wsj).
+
+## Prerequisites
+
+| Tool | Needed for |
+| --- | --- |
+| git, Docker with the compose plugin | The app |
+| [uv](https://docs.astral.sh/uv/) 0.13.17 or newer | Copies of databases, `wsjrdp_scripts` |
+| PostgreSQL tools 16 (`psql`, `pg_dump`, `pg_restore`) | Copies of databases |
+| [direnv](https://direnv.net) | Optional, see [The command wsj](#the-command-wsj) |
+| [rbenv](https://github.com/rbenv/rbenv) | Optional, [Ruby on the host](#ruby-and-python-on-the-host), for example for editors |
+
+### Linux
+
+- Install [Docker Engine](https://docs.docker.com/engine/install/) with the compose plugin. Your user must
+  be able to run `docker` without `sudo`, see
+  [Post-installation steps](https://docs.docker.com/engine/install/linux-postinstall/).
+- [Install uv](https://docs.astral.sh/uv/getting-started/installation/).
+- On Debian and Ubuntu, install the package `postgresql-client-16`. If your release does not have it, add
+  the [PostgreSQL repository](https://www.postgresql.org/download/linux/).
+
+### macOS
+
+```bash
+brew install --cask orbstack   # Docker, Docker Desktop works too
+brew install uv postgresql@16
+```
+
+`wsj` finds the PostgreSQL tools without a change of your `PATH`.
+
+### Windows with WSL2
+
+Windows without WSL2 is not supported. Install WSL2 and Docker Desktop as described in
+[Windows preparation](README.upstream.md#windows-preparation).
+
+Run all commands in the Ubuntu terminal. Clone into the Linux file system, for example `~/projects`, not
+under `/mnt/c`: Rails does not see changed files there. In Ubuntu, install uv and the PostgreSQL tools as
+described for Linux.
+
+## The command wsj
+
+`wsj` starts, stops and manages the environments. To use it without a path, select one of these ways:
+
+- **With direnv (recommended).** [Install direnv](https://direnv.net/docs/installation.html) and
+  [its hook for your shell](https://direnv.net/docs/hook.html), then open a new terminal. In each directory of
+  this checkout, `wsj` is then in the `PATH`, together with
+  [Ruby, Python and the database settings](#ruby-and-python-on-the-host). `bin/wsj-setup` allows `.envrc` if
+  direnv is installed. After a change of `.envrc`, check the file and run `direnv allow`.
+- **With a shell for this project.** `bin/wsj shell` opens your shell with the same environment. To leave
+  it, run `exit`.
+- **With an entry in the `PATH`.** Add the directory `.bin` of this checkout to the `PATH` in the start file of
+  your shell. It contains only `wsj` and `hit`, the command of upstream.
+- **Without any of them.** Write `bin/wsj` instead of `wsj`, in the main checkout.
+
+`wsj help` shows all commands, and for example `wsj setup --help` the options of one command.
+
+### Daily work
+
+| Command | Effect |
+| --- | --- |
+| `wsj up`, `wsj down` | Start or stop the app |
+| `wsj env` | List the environments with their addresses, and which of them run |
+| `wsj ps` | Show the containers |
+| `wsj rails logs` | Follow the log of the app |
+| `wsj rails console` | Open the Rails console |
+| `wsj rails bash` | Open a shell in a container of the app |
+| `wsj test` | Run the specs of the core or the wagon |
+| `wsj db console` | Open `psql` in the database |
+| `wsj db copy` | [Copy a database](#copy-databases-also-from-production) |
+| `wsj worktree` | Create, list or delete a [separate environment for a feature](#separate-environment-for-a-feature) |
+| `wsj agent` | Start an AI agent in its container |
+| `wsj setup` | Compare the checkouts with the expected versions, turn [overrides](#local-dev-overrides) on or off |
+
+For a full update of the images, run:
+
+```bash
+wsj setup --pull --no-cache
+wsj up
+```
+
+### Select an environment
+
+A command uses the environment of the current directory. To select another one, put `wt=<name>` or
+`env=<number>` before the command:
+
+```bash
+wsj wt=my-feature up
+wsj env=3 rails console
+```
+
+The command then runs in the directory of this environment, with the version of the command there.
+Relative paths start there too.
+
+### Shell completion
+
+[shell/wsj-completion.sh](shell/wsj-completion.sh) completes the commands, the environments and the options
+of `wsj` with the tab key, in bash and zsh. Add this to `~/.bashrc`, or to `~/.zshrc` after `compinit`, with the
+path of your checkout:
+
+```bash
+source ~/projects/wsj27-anmeldung/shell/wsj-completion.sh
+```
+
+### Add a command
+
+`wsj <name>` runs the program `bin/wsj-<name>`. To add a command, add such an executable in any language.
+`wsj help` shows its line `# Summary: ...`.
+
+## Copy databases, also from production
+
+`wsj db copy <from> <to>` replaces the database `<to>` with a copy of `<from>`:
+
+```bash
+wsj db copy prod wt=main               # production into the main environment
+wsj db copy wt=main wt=my-feature      # the main environment into a worktree
+wsj db copy env=2 env=3                # by number
+wsj db copy wt=my-feature file=dumps/my-feature.dump
+wsj db copy file=dumps/my-feature.dump dir=.
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `wt=<name>` | The environment in `worktrees/<name>`. `wt=main` is the main one |
+| `env=<number>` | The environment with this [number](#environments-and-ports) |
+| `dir=<path>` | The environment of this directory, also of a second checkout. `dir=.` is the current one |
+| `file=<path>` | A dump file. Put dumps into `dumps/`, the containers cannot see them there |
+| `prod` | Production, only as `<from>`. For the access, see the [Quickstart](#quickstart) |
+
+It shows both sides and asks before it replaces a database. `--dry-run` only shows them. After an
+error, the old database stays as it was.
+
+If the app of `<to>` runs, it is restarted, and Rails runs the missing migrations. To prevent this,
+add `--no-restart`. `wsj agent` does not start with a database from production or from a dump file.
+
+`wsj setup --db-from=<from>` does the same for the environment that it sets up, for example `--db-from=prod`
+or `--db-from=file=dumps/my-feature.dump`.
+
+## Separate environment for a feature
+
+An environment in `worktrees/<name>` has its own containers, database and ports. It can
+run at the same time as the main one:
+
+```bash
+wsj worktree new my-feature
+wsj wt=my-feature up
+```
+
+The script shows the address of the app, for example http://127.0.0.1:13000. Do not use `localhost` for both
+environments: they would share the cookies, so one login can end the other.
+
+The new environment is a copy of the main one, or of the one in `--from`:
+
+```bash
+wsj worktree new my-second-feature --from=wt=my-feature
+```
+
+- The new branches start at the commits that are checked out there. Changes that are not committed are not
+  copied. If a branch with the name exists, it is used as it is.
+- The database, the active [overrides](#local-dev-overrides) and their settings are copied, for example the
+  person of the login bypass. Uploaded files and credentials are not copied.
+- With [`--db-from`](#copy-databases-also-from-production), only the database comes from another place, for
+  example from `prod`. With `--db-from=none`, it contains only the seed data. If the person of the login
+  bypass does not exist in this database, it is set to 1.
+
+In `worktrees/my-feature`, `wsj` uses this environment without `wt=`.
+
+When the work is finished, delete the environment:
+
+```bash
+wsj worktree list                 # which ones are merged
+wsj worktree remove my-feature    # delete one
+wsj worktree prune                # delete all merged ones, and the rest of those deleted by hand
+```
+
+This deletes the containers, the database, the git worktrees and the branches. It asks first. A branch with
+commits that are not merged stays, and branches at GitHub are never deleted. It also finds changes that were
+merged with a squash or a rebase. `prune` skips environments that run or that have files that are not
+committed. Stop agents in the environment before.
+
+Do not delete `worktrees/<name>` by hand: the containers, the database and the branches would stay. If it
+happened, `wsj worktree list` shows the environment as `deleted`, and `remove` or `prune` cleans up. For this,
+the (gitignored) directory `.worktrees-config` contains the branch, the project name and the number of each
+environment.
+
+The directory contains a git worktree of each repository, all on the branch `my-feature`:
+
+| Path in `worktrees/my-feature` | Content |
+| --- | --- |
+| `hitobito/`, `hitobito_wsjrdp_2027/`, `wsjrdp_scripts/` | The code that you work on |
+| `wsj27-anmeldung/` | This repository, only for commits. The containers use `docker/` and `docker-compose.yml` of the main checkout |
+| `.env` | Project name, number of the environment and ports |
+| `.envrc` | Loads the environment for tools on the host with direnv |
+| `.venv` | Points uv and editors to `wsjrdp_scripts/.venv` |
+| `docker-compose.yml` | Lets `docker compose` find this environment |
+
+Rules for these environments:
+
+- Keep `wsj27-anmeldung/.env`: without it, `docker compose` in that directory could use the main environment.
+- The environments share the gems, the yarn cache and the images. So do not run `bundle clean`.
+- The scripts use the database, Mailcatcher and app of their environment. Keycloak and Mailcow are not separate.
+
+There are two other ways for special cases:
+
+- `bin/worktree <name>` and `bin/worktree run <name>` are the light variant: they use the containers of the
+  main environment and a copy of its database.
+- To change `docker/` or `docker-compose.yml` itself, use a second checkout next to this one, for example
+  `git worktree add -b my-branch ../wsj27-second wsj27`, and run `bin/wsj-setup --dev-env-id=auto` there. Its
+  images replace those of the main environment.
+
+## Ruby and Python on the host
+
+The containers have their own Ruby. For editors, `wsjrdp_scripts` and the PostgreSQL tools on the host,
+[shell/host-env.sh](shell/host-env.sh) selects the versions of this project and the database of the
+environment. direnv loads it in each directory. `wsj` loads it for its own commands, and you can use it for
+others:
+
+```bash
+wsj exec psql --version    # run one program
+wsj shell                  # open your shell with this environment
+wsj shell fish             # open another shell
+wsj shell bash -c 'cd hitobito_wsjrdp_2027 && rspec spec/models'    # run a command line
+wsj wt=my-feature shell    # the same for another environment
+```
+
+In `wsj shell`, the start files of your shell can still change the `PATH`. With `-c`, this applies to zsh
+(`~/.zshenv`), but not to bash.
+
+**Your own values:** Put them into `.host-env.local`, with lines like `export NAME=value`. Git ignores it. It
+applies to all environments, and both ways load it. Only direnv loads `.envrc.local`, use it for functions
+of direnv.
+
+**Ruby:** Install the version from `.ruby-version` with `rbenv install`.
+
+**Python:** `wsj setup` creates the Python environment `wsjrdp_scripts/.venv` for each checkout of the scripts.
+Without uv, it skips this step. Install uv and run it again. The (gitignored) file `.venv` points uv and editors
+to it without direnv. The scripts find their config from each directory:
+`uv run wsjrdp_scripts/tools/<script>.py`. They write their output to `data/` in the current directory.
+
+The containers can see `wsjrdp_scripts`, also the output in `data/`. So put config files with secrets into
+`~/.config/wsjrdp_scripts`, not into this checkout. This applies above all to `config-prod.yml`.
+
+## Editors
+
+### VS Code (devcontainer)
+
+Open `wsj27-anmeldung` in VS Code with the extension "Dev Containers", select
+"Reopen in Container" and then "Hitobito WSJRDP 2027".
+
+The devcontainer uses the same containers and the same database as `wsj up`,
+so use only one of them at a time. It does not start the server: use "Debug
+Server" in VS Code, or run `bin/rails server -b 0.0.0.0` in `hitobito`.
+Run the scripts of `wsjrdp_scripts` outside the container.
+
+### Emacs
+
+See [doc/emacs/README.md](doc/emacs/README.md).
+
+## Reference
+
+### Repositories
+
+`wsj setup` clones these repositories into this one:
 
 | Directory | Repository | Version |
 | --- | --- | --- |
@@ -12,113 +323,14 @@ of [hitobito/development](https://github.com/hitobito/development).
 | `hitobito_wsjrdp_2027/` | [smeky42/hitobito_wsjrdp_2027](https://github.com/smeky42/hitobito_wsjrdp_2027), our wagon | `main` |
 | `wsjrdp_scripts/` | [smeky42/wsjrdp_scripts](https://github.com/smeky42/wsjrdp_scripts), administration and finance scripts | `main` |
 
-Use the branch `wsj27` of this repository. The wagon does not work with the latest version of the core
+The default branch of this repository is `wsj27`. The wagon does not work with the latest version of the core
 or of the upstream setup.
 
-## Prerequisites (Linux)
+### Environments and ports
 
-- git
-- [Docker Engine](https://docs.docker.com/engine/install/) with the compose plugin. Your user must be
-  able to run `docker` without `sudo`, see
-  [Post-installation steps](https://docs.docker.com/engine/install/linux-postinstall/).
-- [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.17 or newer, only needed for
-  `wsjrdp_scripts`
-- `pg_dump` and `pg_restore` 16, matching the postgres:16 dev container. On Debian and Ubuntu, this is
-  the package `postgresql-client-16`. If your release does not have it, add the
-  [PostgreSQL repository](https://www.postgresql.org/download/linux/).
-
-## Prerequisites (macOS)
-
-```bash
-brew install --cask orbstack   # Docker runtime (Docker Desktop works too)
-brew install uv                # 0.13.17 or newer, only needed for wsjrdp_scripts
-brew install postgresql@16     # pg_dump / pg_restore, matching the postgres:16 dev container
-echo 'export PATH="/opt/homebrew/opt/postgresql@16/bin:$PATH"' >> ~/.zshrc
-```
-
-## Prerequisites (Windows with WSL2)
-
-Windows without WSL2 is not supported. Install WSL2 and Docker Desktop as described in
-[Windows preparation](README.upstream.md#windows-preparation).
-
-Run all commands in the Ubuntu terminal. Clone into the Linux file system, for
-example `~/projects`, not under `/mnt/c`: Rails does not see changed files there.
-
-In Ubuntu, install uv and the PostgreSQL tools as described for Linux above.
-
-## Clone and start
-
-```bash
-git clone --branch wsj27 git@github.com:wsjrdp/wsj27-anmeldung.git
-cd wsj27-anmeldung
-
-# clone the core, the wagon and wsjrdp_scripts, activate the local dev overrides,
-# write your user id as RAILS_UID to .env, create the docker volumes, build the images
-bin/setup-wsj27
-
-# start the app, or add --start to the command above
-bin/hit up
-```
-
-Without an SSH key at GitHub, clone `https://github.com/wsjrdp/wsj27-anmeldung.git`.
-`bin/setup-wsj27` then clones the other repositories over HTTPS too.
-
-The containers run with the user id in `RAILS_UID`. A value in your shell takes
-precedence over `.env`, so do not export it there.
-
-The first start takes some minutes. It installs the gems and seeds the database.
-
-`bin/setup-wsj27` and `bin/hit up` build the images with the docker build cache. The
-script pulls a base image only if it is missing. Its options:
-
-| Option | Effect |
-| --- | --- |
-| `--dev-env-id <number>` | The [number of the environment](#environments), 0 to 6 or `auto` |
-| `--port-offset <number>` | The same as offset of the ports, 0 to 60000 or `auto` |
-| `--worktree <name>` | Creates a [separate environment](#separate-environment-for-a-feature) |
-| `--login-person <id>` | You act as this person without a login |
-| `--impersonate-delay <ms>` | The wait for the impersonation button, 0 for no wait |
-| `--pull` | Gets newer base images before the build |
-| `--no-cache` | Builds all steps again, for example to get newer packages |
-| `--no-build` | Does not use docker |
-| `--start` | Starts the app at the end, like `bin/hit up` |
-
-For a full update, run `bin/setup-wsj27 --pull --no-cache`, then `bin/hit up`.
-
-The app runs at **http://localhost:3000**. It is served over plain HTTP, so
-`https://` does not work. Mailcatcher runs at http://localhost:1080.
-
-If a port is already in use, set another one in the (gitignored) file `.env`
-and run `bin/hit up` again:
-
-| Variable | Default |
-| --- | --- |
-| `DEV_RAILS_PORT` | 3000 |
-| `DEV_WEBPACK_PORT` | 3035 |
-| `DEV_MAILCATCHER_PORT` | 1080 |
-| `DEV_SMTP_PORT` | 1025 |
-| `DEV_POSTGRES_PORT` | 5432 |
-| `DEV_POSTGRES_PORT_2` | none, optional second port |
-
-The ports are open only on `127.0.0.1`. If you change a port, run
-`bin/setup-wsj27` again. It writes the ports for the scripts to the (gitignored) file
-`wsjrdp_scripts/config-dev.worktree.yml`. Do not edit that file, put your own values into
-`config-dev.local.yml`. Without direnv, also set `RAILS_DB_PORT` for Ruby on the host.
-
-`bin/setup-wsj27` activates the
-[local dev overrides](https://github.com/smeky42/hitobito_wsjrdp_2027#local-dev-overrides-dev-only-overrides), e.g. the login bypass.
-If you run the script again, it only compares the existing checkouts with the
-expected versions. Then it shows which overrides are active, and you can turn
-them on or off one by one. Their settings are in the (gitignored) file
-`hitobito_wsjrdp_2027/config/dev_only_settings.local.yml`. The script creates it, and
-`--login-person` and `--impersonate-delay` change it. Then restart the app:
-`docker compose restart rails worker`.
-
-## Environments
-
-Up to 7 environments can run at the same time, for example the main one and some worktrees. Each has
-a number. `bin/setup-wsj27` writes it to `.env` as `DEV_ENV_ID`, and the offset of all ports as
-`DEV_PORT_OFFSET`:
+Up to 7 environments can run at the same time. Each has a number, and all its ports are increased by the
+number * 10000. `wsj setup` writes the number, the offset, all ports and the project name of docker compose to
+`.env`. For the main environment, this is the (gitignored) file `.env` of this checkout:
 
 | `DEV_ENV_ID` | `DEV_PORT_OFFSET` | App | Use |
 | --- | --- | --- | --- |
@@ -128,115 +340,61 @@ a number. `bin/setup-wsj27` writes it to `.env` as `DEV_ENV_ID`, and the offset 
 | 6 | 60000 | 63000 | |
 
 With `--dev-env-id=auto`, an environment keeps its number. A new one gets the first number that no
-other environment and no other program uses. If none is free, the script stops with an error. To see
-the numbers, run `grep DEV_ENV_ID= .env worktrees/*/.env`.
+other environment and no other program uses. If none is free, the script stops with an error.
+`--port-offset` also accepts other offsets, for example 500. Such an environment has no number.
 
-`--port-offset` also accepts other offsets, for example 500. Such an environment has a
-`DEV_PORT_OFFSET`, but no number.
+These are the ports of the main environment. They are open only on `127.0.0.1`:
 
-## Separate environment for a feature
+| Variable | Default | Use |
+| --- | --- | --- |
+| `DEV_RAILS_PORT` | 3000 | The app. It uses plain HTTP, so `https://` does not work |
+| `DEV_WEBPACK_PORT` | 3035 | Webpack |
+| `DEV_MAILCATCHER_PORT` | 1080 | Mailcatcher, shows the mails of the app |
+| `DEV_SMTP_PORT` | 1025 | SMTP of Mailcatcher |
+| `DEV_POSTGRES_PORT` | 5432 | PostgreSQL |
+| `DEV_POSTGRES_PORT_2` | none | Optional second port of PostgreSQL |
 
-An environment in `worktrees/<name>` has its own containers, database and ports. It can
-run at the same time as the main one:
+If a port is already in use, change it in `.env`. `wsj setup` keeps your value. Then run `wsj setup` and
+`wsj up` again.
 
-```bash
-bin/setup-wsj27 --worktree=my-feature --dev-env-id=auto
-cd worktrees/my-feature
-../../bin/hit up
-```
+`wsj setup` writes the ports for the scripts to the (gitignored) file
+`wsjrdp_scripts/config-dev.worktree.yml`. Do not edit that file, put your own values into
+`config-dev.local.yml`. That file always wins, also the one in `~/.config/wsjrdp_scripts`. So do not set ports
+or `hitobito_url` in that directory, because it applies to all environments.
 
-The script shows the address of the app, for example http://127.0.0.1:13000 for environment 1. Do not use `localhost` for both
-environments: they would share the cookies, so one login can end the other.
+`COMPOSE_PROJECT_NAME` is a part of the names of the containers and of the volume with the database. Do not
+change it, otherwise docker compose creates a new, empty database.
 
-The directory contains a git worktree of each repository, all on the branch `my-feature`:
+### Local dev overrides
 
-| Path in `worktrees/my-feature` | Content |
+`wsj setup` activates the
+[local dev overrides](https://github.com/smeky42/hitobito_wsjrdp_2027#local-dev-overrides-dev-only-overrides), e.g. the login bypass.
+If you run it again, it shows which overrides are active, and you can turn them on or off one by one. Their
+settings are in the (gitignored) file `hitobito_wsjrdp_2027/config/dev_only_settings.local.yml`. These options
+change them:
+
+| Option | Effect |
 | --- | --- |
-| `hitobito/`, `hitobito_wsjrdp_2027/`, `wsjrdp_scripts/` | The code that you work on |
-| `wsj27-anmeldung/` | This repository, only for commits. The containers use `docker/` and `docker-compose.yml` of the main checkout |
-| `.env` | Project name, number of the environment and ports |
-| `.envrc` | Database port, test database and Python environment for the host, see [below](#ruby-and-python-on-the-host-direnv) |
-| `.venv` | Points uv and editors to `wsjrdp_scripts/.venv` |
-| `docker-compose.yml` | Lets `docker compose` find this environment |
+| `--login-person <id>` | You act as this person without a login |
+| `--impersonate-delay <ms>` | The wait for the impersonation button, 0 for no wait |
 
-`bin/hit`, `bin/agent` and `docker compose` use the environment of the directory in which
-you call them. Keep `wsj27-anmeldung/.env`: without it, `docker compose` in that directory
-could use the main environment.
-
-The new database is a copy of the main one, and the settings of the overrides are copied too.
-Uploaded files are not copied. To start with only the seed data, add `--no-build` to the first
-run and do not run the script again before `bin/hit up`.
-
-The scripts in `worktrees/my-feature/wsjrdp_scripts` use the database, Mailcatcher and app of this
-environment. For this, `bin/setup-wsj27` writes the ports to `config-dev.worktree.yml` there. A
-`config-dev.local.yml` always wins, also the one in `~/.config/wsjrdp_scripts`. So do not set ports
-or `hitobito_url` in that directory. Keycloak and Mailcow are not separate.
-
-The containers can see `worktrees/*/wsjrdp_scripts`, so do not put production secrets or
-production data there.
-
-The environments share the gems, the yarn cache and the images. So do not run `bundle clean`.
-
-To delete the environment with its database and its git worktrees, run this in the main
-checkout. It asks first, and it keeps branches with unmerged commits. Stop agents in this
-environment before:
+Then restart the app. Run this in the directory of the environment, for example in `worktrees/my-feature`:
 
 ```bash
-bin/worktree remove my-feature
+docker compose restart rails worker
 ```
 
-`bin/worktree <name>` and `bin/worktree run <name>` are the light variant: they use the
-containers of the main environment and a copy of its database.
+### User id of the containers
 
-To change `docker/` or `docker-compose.yml` itself, use a second checkout next to this one,
-for example `git worktree add -b my-branch ../wsj27-second wsj27`, and run
-`bin/setup-wsj27 --dev-env-id=auto` there. Its images replace those of the main environment.
-
-## Load the production database into dev (optional)
-
-```bash
-cd wsjrdp_scripts
-# put the (gitignored) config-prod.yml into wsjrdp_scripts/ (ask the team for it)
-WSJRDP_SCRIPTS_CONFIG=config-prod.yml uv run tools/db_dump_and_restore_into_dev.py
-```
-
-## Ruby and Python on the host (direnv)
-
-[.envrc](.envrc) selects Ruby, the gems of the wagon, the Python environment of `wsjrdp_scripts`, the
-PostgreSQL tools and the database for commands on the host. It needs [direnv](https://direnv.net) and [rbenv](https://github.com/rbenv/rbenv).
-The containers do not use it.
-
-If direnv is installed, `bin/setup-wsj27` allows the committed version of `.envrc` and each `.envrc`
-that it creates in `worktrees/<name>`. After a change, check the file and run `direnv allow`. Put your
-own values into `.envrc.local`, Git ignores it.
-
-`wsjrdp_scripts` needs [uv](https://docs.astral.sh/uv/) 0.13.17 or newer. With an older version or
-without uv, `bin/setup-wsj27` skips the Python environment. Install uv and run the script again.
-
-There is one Python environment for each checkout of the scripts, in `wsjrdp_scripts/.venv`.
-`.envrc` activates it in all directories if it exists. The (gitignored) file `.venv` points uv and
-editors to it without direnv. `.envrc` also sets `WSJRDP_SCRIPTS_CONFIG_DIR`, so the scripts find
-their config from each directory: `uv run wsjrdp_scripts/tools/<script>.py`. They write their output
-to `data/` in the current directory.
-
-## VS Code (devcontainer)
-
-Open `wsj27-anmeldung` in VS Code with the extension "Dev Containers", select
-"Reopen in Container" and then "Hitobito WSJRDP 2027".
-
-The devcontainer uses the same containers and the same database as `bin/hit up`,
-so use only one of them at a time. It does not start the server: use "Debug
-Server" in VS Code, or run `bin/rails server -b 0.0.0.0` in `hitobito`.
-`wsjrdp_scripts` is hidden there. Work with the scripts outside the container.
-
-## Emacs
-
-See [doc/emacs/README.md](doc/emacs/README.md).
+The containers run with the user id in `RAILS_UID`. `wsj setup` writes your user id to `.env`. A value in your
+shell takes precedence, so do not export it there.
 
 ## More documentation
 
+- [doc/our-commits.md](doc/our-commits.md) lists our changes to hitobito/development and their purpose.
 - [README.upstream.md](README.upstream.md) is the README of hitobito/development. Do not follow its
-  section "Preparation", `bin/setup-wsj27` replaces it.
-- [doc/development.md](doc/development.md) explains `bin/hit`, debugging and tests.
+  section "Preparation", `bin/wsj-setup` replaces it.
+- [doc/development.md](doc/development.md) of upstream explains `hit`, debugging and tests. `wsj up` is
+  `bin/hit up` there. To load a dump, use `wsj db copy`, not `bin/load_database`.
 - [README of the wagon](https://github.com/smeky42/hitobito_wsjrdp_2027#readme) and
   [README of the scripts](https://github.com/smeky42/wsjrdp_scripts#readme).

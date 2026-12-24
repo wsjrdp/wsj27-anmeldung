@@ -1,5 +1,4 @@
 # The images wsj27-anmeldung/* exist only locally, upstream uses ghcr.io
-# wsjrdp_scripts is hidden from the containers, because it can contain production secrets
 # To change a port on the host, set DEV_*_PORT in .env
 # DEV_CHECKOUT is worktrees/<name> in the environment of a worktree
 services:
@@ -29,7 +28,6 @@ services:
     volumes:
       - .:/usr/src/app
       - ./docker/empty:/usr/src/app/dumps:ro
-      - ./docker/empty:/usr/src/app/wsjrdp_scripts:ro
       - hitobito_bundle:/opt/bundle
       # The database contains file paths of production, which start with /app-src
       - ./${DEV_CHECKOUT:-.}/hitobito_wsjrdp_2027:/app-src/vendor/wagons/hitobito_wsjrdp_2027
@@ -89,7 +87,6 @@ services:
     volumes:
       - .:/usr/src/app
       - ./docker/empty:/usr/src/app/dumps:ro
-      - ./docker/empty:/usr/src/app/wsjrdp_scripts:ro
       - hitobito_bundle:/opt/bundle
       - /etc/localtime:/etc/localtime:ro
       - ./docker/rails/home/.bashrc:/home/developer/.bashrc
@@ -177,7 +174,6 @@ services:
     volumes:
       - .:/usr/src/app
       - ./docker/empty:/usr/src/app/dumps:ro
-      - ./docker/empty:/usr/src/app/wsjrdp_scripts:ro
       - hitobito_bundle:/opt/bundle
       - hitobito_yarn_cache:/home/developer/.cache/yarn
     depends_on:

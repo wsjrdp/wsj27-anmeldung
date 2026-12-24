@@ -3,12 +3,12 @@
 # Create or remove a git worktree of the core, of every wagon, of wsjrdp_scripts and of this repo,
 # all on the same branch.
 #
-#   bin/worktree <name> [branch]     # create
-#   bin/worktree run <name> [port]   # serve this worktree's application on another port
-#   bin/worktree remove <name>       # remove, including the branch
+#   bin/worktree <name> [branch] [environment]    # create, as a copy of [environment], e.g. worktrees/foo
+#   bin/worktree run <name> [port]                # serve this worktree's application on another port
+#   bin/worktree remove <name> [--force]          # remove, including the branches without unmerged commits
 #
 # `run` uses the database server of the main environment. For an environment with containers of its
-# own, use bin/setup-wsj27 --worktree=<name>.
+# own, use wsj worktree new <name>.
 #
 # The worktrees end up in worktrees/<name>/hitobito* and worktrees/<name>/wsj27-anmeldung, which keeps
 # them inside the directory that is mounted into the containers, and out of the ../hitobito_* glob
@@ -18,7 +18,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)"
-source "$root/bin/_environment"
+source "$root/shell/environment.sh"
+source "$root/shell/branch-state.sh"
 root="$(main_checkout "$root")"
 
 # Relative to $root, with . for the development repo itself.
@@ -35,6 +36,8 @@ checkout_name() { if [ "$1" = . ]; then echo wsj27-anmeldung; else echo "$1"; fi
 admin_dir() {
   (cd "$1" && cd "$(sed 's/^gitdir: //' .git)" && pwd)
 }
+
+lock_reason="Remove it with bin/wsj worktree remove"
 
 # False for the rest of an incomplete removal: git does not know this directory anymore
 is_worktree() { [ -f "$1/.git" ] && admin_dir "$1" >/dev/null 2>&1; }
@@ -66,7 +69,7 @@ dev_db() { echo "hitobito_dev_${1//[^a-zA-Z0-9_]/_}"; }
 
 compose() { docker compose --project-directory "$root" "$@"; }
 
-# The environment that bin/setup-wsj27 --worktree created, with containers and volumes of its own
+# The environment that bin/wsj-setup --worktree created, with containers and volumes of its own
 has_environment() { [ -f "$root/worktrees/$1/docker-compose.yml" ]; }
 
 environment_compose() {
@@ -85,7 +88,7 @@ unsaved_files() {
       echo "  $checkout: the rest of an incomplete removal"
       continue
     fi
-    # init-local-files.sh generates the two Gemfile.local files, bin/setup-wsj27 the config
+    # init-local-files.sh generates the two Gemfile.local files, bin/wsj-setup the config
     git -C "$dest/$checkout" status --porcelain |
       sed -e '/^?? Gemfile\.local$/d' -e '/^?? Gemfile\.local\.lock$/d' \
         -e '/^?? config-dev\.worktree\.yml$/d' -e '/\.DS_Store$/d' -e "s|^|  $checkout: |"
@@ -116,11 +119,15 @@ confirm_remove() {
 }
 
 create() {
-  local name="${1:?usage: bin/worktree <name> [branch]}"
+  local name="${1:?usage: bin/worktree <name> [branch] [environment]}"
   local branch="${2:-$name}"
+  # A new branch starts at the commit that is checked out there
+  local source="${3:-.}"
   local dest="$root/worktrees/$name"
 
-  mkdir -p "$dest"
+  mkdir -p "$dest" "$root/.worktrees-config"
+  # Needed to clean up if somebody deletes $dest by hand
+  [ -e "$root/.worktrees-config/$name" ] || echo "BRANCH=$branch" > "$root/.worktrees-config/$name"
 
   for repo in $(repos); do
     local checkout="$(checkout_name "$repo")"
@@ -130,7 +137,10 @@ create() {
     if git -C "$root/$repo" show-ref --quiet --verify "refs/heads/$branch"; then
       git -C "$root/$repo" worktree add "$target" "$branch" >/dev/null
     else
-      git -C "$root/$repo" worktree add -b "$branch" "$target" >/dev/null
+      local source_checkout="$root/$repo"
+      [ "$source" = . ] || source_checkout="$root/$source/$checkout"
+      [ -e "$source_checkout/.git" ] || source_checkout="$root/$repo"
+      git -C "$source_checkout" worktree add -b "$branch" "$target" >/dev/null
     fi
     echo "$checkout: $target on $branch"
 
@@ -141,9 +151,14 @@ create() {
     local to_root=../
     [ "$repo" = . ] && git_dir=.git && to_root=
     echo "gitdir: ../../../$git_dir/worktrees/$(basename "$admin")" > "$target/.git"
+    # Git 2.48 resolves this path from $admin, an older git from its own working directory
+    if [ "$(printf '%s\n' 2.48 "$(git version | cut -d ' ' -f 3)" | sort -V | head -n 1)" = 2.48 ]; then
+      to_root="../../../$to_root"
+    fi
     echo "${to_root}worktrees/$name/$checkout/.git" > "$admin/gitdir"
-    # git resolves that path from its own working directory, so a `git gc --auto`
-    # started from a subdirectory could fail to find it and prune the worktree.
+    # The host and the container can have different versions of git. One that does not find the path
+    # would delete $admin, for example with `git worktree prune`.
+    echo "$lock_reason" > "$admin/locked"
     git -C "$root/$repo" config gc.worktreePruneExpire never
   done
 
@@ -164,7 +179,7 @@ Serve it on its own port, alongside the main instance:
   bin/worktree run $name
 
 Or give it containers and a database server of its own:
-  bin/setup-wsj27 --worktree=$name --dev-env-id=auto
+  bin/wsj-setup --worktree=$name --dev-env-id=auto
 
 Remove it again with:
   bin/worktree remove $name
@@ -272,6 +287,7 @@ remove() {
       # `git worktree remove` on git < 2.48 insists on an absolute gitdir, so put back the one for
       # this side just long enough for it to run.
       echo "$target/.git" > "$admin/gitdir"
+      if [ "$(cat "$admin/locked" 2>/dev/null)" = "$lock_reason" ]; then rm "$admin/locked"; fi
       find "$target" -name .DS_Store -type f -delete 2>/dev/null || true
       # If git cannot delete all files, it still forgets the worktree. Otherwise it refused, for
       # example because the worktree is locked
@@ -284,10 +300,7 @@ remove() {
     if [ -e "$target" ] && ! remove_directory "$target"; then continue; fi
 
     git -C "$root/$repo" show-ref --quiet --verify "refs/heads/$branch" || continue
-    if ! git -C "$root/$repo" branch -d "$branch" >/dev/null 2>&1; then
-      echo "kept branch $branch in $checkout: it has unmerged commits"
-      echo "  delete it with: git -C $repo branch -D $branch"
-    fi
+    delete_branch "$root/$repo" "$branch"
   done
 
   remove_empty_directory "$dest"
@@ -305,14 +318,18 @@ remove() {
     ls -A "$dest" >&2
     exit 1
   fi
+  rm -f "$root/.worktrees-config/$name"
+  [ ! -d "$root/.worktrees-config" ] || remove_empty_directory "$root/.worktrees-config"
   echo "removed worktrees/$name"
 }
 
 case "${1:-}" in
   run) shift; run "$@";;
   remove) shift; remove "$@";;
+  # Internal, for other scripts
+  _unsaved) unsaved_files "$2";;
   "" | -h | --help)
-    echo "usage: bin/worktree <name> [branch] | bin/worktree run <name> [port] | bin/worktree remove <name> [--force]"
+    echo "usage: bin/worktree <name> [branch] [environment] | bin/worktree run <name> [port] | bin/worktree remove <name> [--force]"
     exit 1;;
   *) create "$@";;
 esac

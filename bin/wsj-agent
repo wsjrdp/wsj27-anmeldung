@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+#
+# Summary: start an AI agent in its container
+
+set -euo pipefail
+
+bin="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+source "$bin/../shell/environment.sh"
+root="$(main_checkout "$(dirname "$bin")")"
+
+case "${1:-}" in
+  -h | --help)
+    cat <<'USAGE'
+Usage: wsj agent [claude | opencode] [arguments]
+
+Starts the AI agent in a container of the current environment, in the current
+directory. It does not start if a database contains a dump, because that can be
+production data. It asks first if the agent can read a config-prod.yml.
+USAGE
+    exit
+    ;;
+esac
+
+confirm_production_config() {
+  local file found="" answer=""
+  for file in "$root"/wsjrdp_scripts/config-prod.yml "$root"/worktrees/*/wsjrdp_scripts/config-prod.yml; do
+    if [ -e "$file" ]; then found="$found  ${file#"$root/"}"$'\n'; fi
+  done
+  [ -n "$found" ] || return 0
+  echo "WARNING The agent can read these production secrets:"
+  printf '%s' "$found"
+  echo "Move them to ~/.config/wsjrdp_scripts/config-prod.yml, the containers cannot see that directory."
+  read -r -p "Start the agent anyway? [y/N] " answer || echo
+  [ "$answer" = y ] || exit 1
+}
+
+confirm_production_config
+exec "$bin/agent" "$@"

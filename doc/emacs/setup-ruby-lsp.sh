@@ -23,7 +23,7 @@ fi
 
 [ -n "${GEM_HOME:-}" ] || die "GEM_HOME is not set. Install direnv and run: direnv allow"
 for dir in "$CORE_DIR" "$WAGON_DIR"; do
-  [ -d "$dir" ] || die "$dir does not exist. Run: bin/setup-wsj27"
+  [ -d "$dir" ] || die "$dir does not exist. Run: bin/wsj-setup"
 done
 
 # rbenv and bundler use the current directory

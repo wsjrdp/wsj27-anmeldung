@@ -1,38 +1,12 @@
 #!/bin/sh
 #
-# Clone our fork of hitobito core, our wagon and wsjrdp_scripts into a fresh checkout and activate the
-# local dev overrides. Add the remote "upstream" to this repository and to the core. Write RAILS_UID
-# to .env, where docker compose reads it. Then build the docker images.
+# Summary: set up this checkout or a worktree
 #
-#   bin/setup-wsj27 [--dev-env-id <0 to 6, or auto>] [--pull] [--no-cache] [--no-build] [--start]
-#   bin/setup-wsj27 --worktree <name> --dev-env-id <1 to 6, or auto> [--start]
+# You can run it again: it does not change an existing checkout, it only compares it with the expected
+# version. It asks before it changes values that exist in .env, or replaces a database with data.
 #
-# The second form creates an environment with its own containers and database in worktrees/<name>.
-# It uses bin/worktree for the git worktrees and copies the database of the main environment.
-#
-# Up to 7 environments can run at the same time. Their number is DEV_ENV_ID in .env, 0 is the main
-# one. All ports are increased by DEV_PORT_OFFSET, that is the number * 10000. With --port-offset, you
-# can use another offset. Then the environment has no number.
-#
-# --login-person <id> and --impersonate-delay <milliseconds> change the settings of the local dev
-# overrides, also in an existing file.
-#
-# .core-comitish contains the tag, branch or commit of the core.
-#
-# You can run it again: it does not change an existing checkout, it only compares it with the
-# expected version. Then it shows the local dev overrides and asks which ones to activate. Without a
-# terminal it only shows them. It creates their settings file if it does not exist.
-#
-# The repositories are cloned over SSH if this one was, otherwise over HTTPS. Set CORE_URL, WAGON_URL
-# or SCRIPTS_URL to use another address.
-#
-# The script pulls a base image only if it is missing. Without docker it skips the images. At the end
-# it reports if the development database exists. For this, it can start postgres for a moment.
-#
-# It writes the ports of the environment to config-dev.worktree.yml of the scripts. It creates their
-# Python environment with uv. Without uv or with an old version, it skips this step.
-#
-# With direnv, the script allows .envrc, but only if it is the committed version.
+# The repositories are cloned over SSH if this one was, otherwise over HTTPS. Set CORE_URL, WAGON_URL or
+# SCRIPTS_URL to use another address.
 #
 # POSIX sh only, so that it runs on Linux, macOS and WSL2 without other tools than git and docker.
 
@@ -45,6 +19,7 @@ WAGON_COMITISH=main
 SCRIPTS=wsjrdp_scripts
 SCRIPTS_COMITISH=main
 MAIN_WAGON=$WAGON
+SETTINGS=config/dev_only_settings.local.yml
 IMAGE_PREFIX=wsj27-anmeldung
 BUILT_IMAGES="rails mailcatcher"
 EXTERNAL_VOLUMES="hitobito_bundle hitobito_yarn_cache"
@@ -56,7 +31,7 @@ MAX_ENV_ID=6
 
 usage() {
   cat <<EOF
-Usage: bin/setup-wsj27 [options]
+Usage: wsj setup [options]
 
 Clones the core, the wagon and the scripts, activates the local dev overrides
 and builds the docker images. You can run it again at any time.
@@ -64,8 +39,14 @@ and builds the docker images. You can run it again at any time.
   --worktree <name>
               create git worktrees of all repositories in worktrees/<name>, on
               the branch <name>, with containers and a database of their own.
-              The database is a copy of the main one. With --no-build, it gets
-              the seed data. Needs --dev-env-id the first time
+              Needs --dev-env-id the first time. To create one, it is easier
+              to use wsj worktree new. In the directory of a worktree, this
+              worktree is the default. "main" is the main environment
+  --from <environment>
+              only for a new worktree: main (the default), wt=<name> or
+              env=<number>. The new branches start at the commits that are
+              checked out there. The database, the overrides and their settings
+              are copied. With --no-build, the database gets the seed data
   --dev-env-id <number>
               the number of the environment, 0 to 6. Writes it to .env, with
               all ports increased by the number * 10000. With "auto", an
@@ -78,10 +59,15 @@ and builds the docker images. You can run it again at any time.
               act as this person without a login
   --impersonate-delay <milliseconds>
               the wait for the impersonation button, 0 for no wait
+  --db-from <source>
+              replace the development database with a copy of <source>: prod,
+              wt=<name>, env=<number>, dir=<path> or file=<path>, like in
+              wsj db copy. Asks before it replaces a database with data. With
+              "none", a new worktree gets the seed data
   --pull      get newer base images before the build
   --no-cache  build all steps again, for example to get newer packages
   --no-build  do not use docker
-  --start     start the app at the end, like bin/hit up
+  --start     start the app at the end, like wsj up
   -h, --help  show this help
 EOF
 }
@@ -100,11 +86,20 @@ fi
 colored() {
   case "$1" in
     OK | on) color=$green ;;
-    DIFF | SKIP | other) color=$yellow ;;
+    DIFF | SKIP | WARN | other) color=$yellow ;;
     ADD | CLONE | PULL | BUILD) color=$blue ;;
     *) color='' ;;
   esac
   printf '%s%-5s%s' "$color" "$1" "$reset"
+}
+
+# link <url>, in a terminal it is a link (OSC 8)
+link() {
+  if [ $terminal = yes ]; then
+    printf '\033]8;;%s\033\\%s\033]8;;\033\\' "$1" "$1"
+  else
+    printf '%s' "$1"
+  fi
 }
 
 # report <word> <message>
@@ -116,7 +111,7 @@ help_shown=no
 show_help_hint() {
   [ $help_shown = no ] || return 0
   help_shown=yes
-  echo "For an overview of the options, run: bin/setup-wsj27 --help"
+  echo "For an overview of the options, run: bin/wsj setup --help"
 }
 
 fail() {
@@ -167,11 +162,26 @@ set_env() {
   ask "Overwrite the different values? (y = yes, Enter = keep)" yn
   [ "$answer" = y ] || return 0
   for setting in $different; do
-    content=$(sed "s/^${setting%%=*}=.*/$setting/" "$env_file")
+    content=$(sed "s|^${setting%%=*}=.*|$setting|" "$env_file")
     printf '%s\n' "$content" >"$env_file"
     report OK "${setting%%=*} in $env_file is now ${setting#*=}"
   done
 }
+
+# missing_settings <name=value...>, those without a value in $env_file
+missing_settings() {
+  for setting in "$@"; do
+    [ -n "$(env_value "${setting%%=*}")" ] || echo "$setting"
+  done
+}
+
+# The project name of the main environment. Without a value in .env, it is the one of docker compose
+main_project() (
+  env_file=.env
+  name=$(env_value COMPOSE_PROJECT_NAME)
+  [ -n "$name" ] || name=$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-' | sed 's/^[_-]*//')
+  echo "$name"
+)
 
 # Lines like DEV_RAILS_PORT=13000: the default ports of docker-compose.yml plus the offset
 ports_with_offset() {
@@ -282,8 +292,10 @@ set_ports() {
     fi
   fi
 
-  ports=
-  [ -z "$requested_offset" ] || ports=$(ports_with_offset "$new_offset")
+  ports=$(ports_with_offset "$new_offset")
+  # Keep a single port that somebody changed
+  # shellcheck disable=SC2086 # one argument for each line
+  [ -n "$requested_offset" ] || ports=$(missing_settings $ports)
   # shellcheck disable=SC2086 # one argument for each line
   set_env ${number:+"DEV_ENV_ID=$number"} "DEV_PORT_OFFSET=$new_offset" $ports
   if [ -z "$number" ]; then
@@ -298,7 +310,7 @@ lock_env_ids() {
   tries=0
   until mkdir "$lock" 2>/dev/null; do
     tries=$((tries + 1))
-    [ $tries -lt 30 ] || fail "$lock exists. If no other bin/setup-wsj27 runs, delete it"
+    [ $tries -lt 30 ] || fail "$lock exists. If no other setup runs, delete it"
     sleep 1
   done
   # After an error, the directory of the worktree is still empty
@@ -327,17 +339,19 @@ progress_of() {
   tail -n 200 "$1" | tr '\r' '\n' | sed -n \
     -e 's/^\(remote: \)*\([A-Z][a-z]*\) [a-z]*: *\([0-9]*%\).*/\2 \3/p' \
     -e 's/^#[0-9]* \[\([^]]*[0-9]\/[0-9]*\)\].*/\1/p' \
-    -e 's/^[0-9a-f]*: \(Pull complete\|Download complete\|Pulling fs layer\)$/\1/p' | tail -n 1
+    -e 's/^[0-9a-f]*: \(Pull complete\)$/\1/p' -e 's/^[0-9a-f]*: \(Download complete\)$/\1/p' \
+    -e 's/^[0-9a-f]*: \(Pulling fs layer\)$/\1/p' | tail -n 1
 }
 
 # run_quietly <word> <message> <command...>, shows the output of the command only after an error
 run_quietly() {
   line="$(colored "$1") $2"
   shift 2
-  log=$(git rev-parse --git-dir)/setup-wsj27.log
+  log=$(git rev-parse --git-dir)/wsj-setup.log
   [ $terminal = no ] || printf '%s' "$line"
 
-  "$@" >"$log" 2>&1 </dev/null &
+  # Without "exit", sh of macOS does not run a trap for EXIT that the command sets
+  { "$@"; exit; } >"$log" 2>&1 </dev/null &
   pid=$!
   trap 'kill "$pid" 2>/dev/null || :; rm -f "$log"; echo; exit 130' INT TERM HUP
   while kill -0 "$pid" 2>/dev/null; do
@@ -581,7 +595,7 @@ set_dev_setting() {
 
 # The overrides read this file. The new file contains their default values
 set_up_dev_settings() {
-  settings=$WAGON/config/dev_only_settings.local.yml
+  settings=$WAGON/$SETTINGS
   echo
   write_file "$settings" <<EOF
 # Settings of the local dev overrides, see dev-only-overrides/. Git ignores this file.
@@ -610,12 +624,59 @@ write_file() {
   fi
 }
 
+# source_checkout <repository>, its directory in $from
+source_checkout() {
+  if [ "$from" != . ]; then
+    echo "$from/$1"
+  elif [ "$1" = wsj27-anmeldung ]; then
+    echo .
+  else
+    echo "$1"
+  fi
+}
+
+# Set $from to the directory of the environment that a new worktree copies
+select_source() {
+  config=.worktrees-config/$worktree
+  if [ -z "$requested_from" ]; then
+    # After an interrupted setup, the next one continues with the same environment
+    from=$(sed -n 's/^FROM=//p' "$config" 2>/dev/null || :)
+    if [ -n "$from" ] && [ "$from" != . ] && [ ! -e "$from/docker-compose.yml" ]; then from=; fi
+    from=${from:-.}
+  else
+    [ ! -e "$directory/$MAIN_WAGON" ] || fail "--from is only for a new worktree, but $directory exists"
+    case "$requested_from" in
+      main) from_place=wt=main ;;
+      wt=?* | env=?*) from_place=$requested_from ;;
+      *) fail "--from needs main, wt=<name> or env=<number>, not \"$requested_from\"" ;;
+    esac
+    from=$(bin_db _check_source "$from_place") || exit 1
+    root=$(pwd -P)
+    if [ "$from" = "$root" ]; then from=.; else from=${from#"$root"/}; fi
+    [ "$from" != "$directory" ] || fail "--from=$requested_from is the environment to set up"
+  fi
+  if [ "$from" = . ]; then from_name="the main environment"; else from_name=$from; fi
+  [ ! -e "$directory/$MAIN_WAGON" ] || return 0
+  for checkout in hitobito "$MAIN_WAGON" "$SCRIPTS" wsj27-anmeldung; do
+    git -C "$(source_checkout "$checkout")" rev-parse --quiet --verify HEAD >/dev/null 2>&1 ||
+      fail "$checkout is missing or broken in $from_name"
+  done
+}
+
 create_worktrees() {
   for checkout in hitobito "$MAIN_WAGON" "$SCRIPTS" wsj27-anmeldung; do
     if [ ! -e "$directory/$checkout" ]; then missing=yes; fi
   done
   if [ "${missing:-no}" = yes ]; then
-    run_quietly ADD "git worktrees in $directory" bin/worktree "$worktree"
+    for checkout in hitobito "$MAIN_WAGON" "$SCRIPTS" wsj27-anmeldung; do
+      source_checkout=$(source_checkout "$checkout")
+      if git -C "$source_checkout" show-ref --quiet --verify "refs/heads/$worktree"; then
+        report OK "branch $worktree of $checkout exists, so it does not start from $from_name"
+      elif [ -n "$(git -C "$source_checkout" status --porcelain --untracked-files=no)" ]; then
+        report SKIP "changes in $checkout of $from_name that are not committed, they are not copied"
+      fi
+    done
+    run_quietly ADD "git worktrees in $directory, from $from_name" bin/worktree "$worktree" "$worktree" "$from"
   else
     report OK "git worktrees in $directory exist"
   fi
@@ -624,7 +685,7 @@ create_worktrees() {
 # With these files, docker compose finds the environment from each directory in worktrees/<name>
 write_compose_files() {
   write_file "$directory/docker-compose.yml" <<EOF
-# Written by bin/setup-wsj27. The differences to the main environment are in .env
+# Written by bin/wsj-setup. The differences to the main environment are in .env
 include:
   - path: ../../docker-compose.yml
     project_directory: ../..
@@ -635,6 +696,21 @@ EOF
   write_file "$directory/wsj27-anmeldung/.env" <<EOF
 COMPOSE_FILE=../docker-compose.yml
 COMPOSE_PROJECT_NAME=$project
+EOF
+}
+
+# These values are needed to clean up if somebody deletes $directory by hand
+write_worktree_config() {
+  config=.worktrees-config/$worktree
+  branch=$(sed -n 's/^BRANCH=//p' "$config" 2>/dev/null || :)
+  mkdir -p .worktrees-config
+  cat >"$config" <<EOF
+# Written by bin/wsj-setup and bin/worktree, do not edit it
+BRANCH=${branch:-$worktree}
+COMPOSE_PROJECT_NAME=$(env_value COMPOSE_PROJECT_NAME)
+DEV_ENV_ID=$(env_value DEV_ENV_ID)
+DEV_PORT_OFFSET=$(env_value DEV_PORT_OFFSET)
+FROM=$from
 EOF
 }
 
@@ -676,12 +752,19 @@ port() {
   echo "$value"
 }
 
+# warn_about_production_config <directory of the scripts>
+warn_about_production_config() {
+  [ -e "$1/config-prod.yml" ] || return 0
+  report WARN "$1/config-prod.yml: the containers and AI agents can read these production secrets"
+  report "" "Move the file to ~/.config/wsjrdp_scripts/config-prod.yml"
+}
+
 # write_scripts_config <directory of the scripts> <host of the app>. The file always follows .env, so
 # an old version is replaced
 write_scripts_config() {
   [ -e "$1/.git" ] || return 0
   config=$1/config-dev.worktree.yml
-  content="# Written by bin/setup-wsj27 on each run. Put your own values into config-dev.local.yml
+  content="# Written by bin/wsj-setup on each run. Put your own values into config-dev.local.yml
 db_port: $(port DEV_POSTGRES_PORT)
 smtp_port: $(port DEV_SMTP_PORT)
 hitobito_url: http://$2:$(port DEV_RAILS_PORT)"
@@ -737,26 +820,84 @@ set_up_venv() {
   fi
 }
 
-write_envrc() {
-  if [ -e "$directory/.envrc" ]; then new_envrc=no; else new_envrc=yes; fi
-  database=$(echo "hitobito_test_${worktree}_${MAIN_WAGON#hitobito_}" | tr - _)
-  write_file "$directory/.envrc" <<EOF
-# Written by bin/setup-wsj27, for tools on the host. To allow a changed version, run: direnv allow
-source_up_if_exists
-watch_file .env
-export RAILS_DB_PORT="\$(sed -n 's/^DEV_POSTGRES_PORT=//p' .env)"
-export RAILS_TEST_DB_NAME=$database
-export WSJRDP_SCRIPTS_CONFIG_DIR="\$PWD/$SCRIPTS"
-use venv $SCRIPTS/.venv
-EOF
-  if [ $new_envrc = yes ] && command -v direnv >/dev/null 2>&1; then
-    direnv allow "$directory"
-    report ADD "$directory/.envrc is now allowed for direnv"
+# bin_db <arguments...>, in the directory of the caller, because file= and dir= can be relative
+bin_db() (
+  root=$PWD
+  cd "$called_from"
+  "$root/bin/wsj-exec" "$root/bin/wsj-db" "$@"
+)
+
+# Stops the setup before it creates something if --db-from is wrong
+check_db_source() {
+  source_directory=
+  [ -n "$db_from" ] || return 0
+  source_directory=$(bin_db _check_source "$db_from") || exit 1
+  if [ "$source_directory" = "$(pwd -P)${worktree:+/worktrees/$worktree}" ]; then
+    fail "--db-from=$db_from is the environment to set up"
   fi
 }
 
-# A new worktree gets the overrides that are active in the main checkout
+# prepare_db_copy <directory of the environment>, stops the setup if a copy is not possible. Asks before a
+# database with data is replaced
+prepare_db_copy() {
+  [ -n "$db_from" ] || return 0
+  # Only the main environment builds the images
+  if [ -n "$worktree" ] && ! docker image inspect "$IMAGE_PREFIX/rails" >/dev/null 2>&1; then
+    fail "--db-from needs the docker images. Run bin/wsj wt=main setup first"
+  fi
+  bin_db copy --dry-run "$db_from" "dir=$(cd "$1" && pwd -P)" >/dev/null || exit 1
+  case "$(database_state "$1")" in
+    empty) ;;
+    filled)
+      [ -t 0 ] || fail "$DEV_DATABASE has data. Run this in a terminal to replace it"
+      ask "Replace all data in $DEV_DATABASE (port $(port DEV_POSTGRES_PORT)) with a copy of $db_from? (y = yes, Enter = keep)" yn
+      if [ "$answer" != y ]; then
+        report SKIP "copy of $db_from: the database stays as it is"
+        db_from=
+      fi
+      ;;
+    *) fail "--db-from needs postgres, but it does not start. Check: docker compose up postgres" ;;
+  esac
+}
+
+# copy_db_source <directory of the environment>. Shows the output, because ssh can ask for a
+# password
+copy_db_source() {
+  [ -n "$db_from" ] || return 0
+  report ADD "copy of $db_from in $DEV_DATABASE"
+  bin_db copy --yes "$db_from" "dir=$(cd "$1" && pwd -P)" || fail "the database is not copied, see above"
+  database_copied=yes
+}
+
+write_envrc() {
+  file=$directory/.envrc
+  content='# Written by bin/wsj-setup, for direnv. The values are in shell/host-env.sh
+watch_file .env wsjrdp_scripts/.venv/pyvenv.cfg ../../.host-env.local ../../.ruby-version
+watch_file ../../shell/host-env.sh ../../shell/environment.sh
+source ../../shell/host-env.sh
+load_host_env "$(cd ../.. && pwd -P)" "$PWD"
+source_env_if_exists ../../.envrc.local'
+  if [ -e "$file" ] && [ "$(cat "$file")" = "$content" ]; then
+    report OK "$file exists"
+    return
+  elif [ -e "$file" ]; then
+    report DIFF "$file is not the expected version"
+    [ -t 0 ] || return 0
+    ask "Replace $file? (y = yes, Enter = keep)" yn
+    [ "$answer" = y ] || return 0
+  fi
+  printf '%s\n' "$content" >"$file"
+  report ADD "$file"
+  if command -v direnv >/dev/null 2>&1; then
+    direnv allow "$directory"
+    report ADD "$file is now allowed for direnv"
+  fi
+}
+
+# A new worktree gets the overrides that are active in $from, and their settings
 copy_overrides() {
+  if [ "$from" != . ]; then WAGON=$from/$MAIN_WAGON; fi
+  source_settings=$WAGON/$SETTINGS
   active=
   for name in $(overrides); do
     if [ "$(override_state "$name")" = on ]; then active="$active $name"; fi
@@ -765,24 +906,61 @@ copy_overrides() {
   for name in $active; do
     if [ -e "$WAGON/dev-only-overrides/$name" ]; then set_override "$name" on; fi
   done
+  if [ -e "$source_settings" ] && [ ! -e "$WAGON/$SETTINGS" ]; then
+    cp "$source_settings" "$WAGON/$SETTINGS"
+    report ADD "copy of $source_settings"
+    settings_copied=yes
+  fi
+}
+
+# person_exists <directory> <id>, in the development database
+person_exists() {
+  started=no
+  if ! postgres_runs "$1"; then
+    started=yes
+    compose_in "$1" up -d --pull never postgres >/dev/null 2>&1 || :
+  fi
+  found=$(wait_for_postgres "$1" && query "$1" "$DEV_DATABASE" "select 1 from people where id = $2" 2>/dev/null || :)
+  [ $started = no ] || compose_in "$1" stop postgres >/dev/null 2>&1 || :
+  [ "$found" = 1 ]
+}
+
+# The person for the login bypass must exist in the database. The seed data contains the person 1
+check_login_person() {
+  settings=$WAGON/$SETTINGS
+  # The person in the environment that the database comes from
+  if [ $database_copied = yes ] && [ -n "$source_directory" ] && [ -e "$source_directory/$MAIN_WAGON/$SETTINGS" ]; then
+    set_dev_setting login_bypass current_user_person_id \
+      "$(yaml_value "$source_directory/$MAIN_WAGON/$SETTINGS" current_user_person_id 1)"
+  fi
+  person=$(yaml_value "$settings" current_user_person_id 1)
+  if [ "$person" != 1 ] && { [ $database_copied = no ] || ! person_exists "$directory" "$person"; }; then
+    report SKIP "the person of the login bypass in $from_name does not exist in this database"
+    set_dev_setting login_bypass current_user_person_id 1
+  fi
 }
 
 set_up_worktree() {
   directory=worktrees/$worktree
   env_file=$directory/.env
-  # Compose allows only lower case letters, digits, - and _
-  project=$(basename "$PWD" | tr '[:upper:]' '[:lower:]')-$worktree
+  project=$(main_project)-$worktree
 
   if [ -z "$requested_offset" ] && [ -z "$(current_offset)" ]; then
     fail "--worktree needs --dev-env-id=auto the first time"
   fi
   for checkout in hitobito "$MAIN_WAGON" "$SCRIPTS"; do
-    [ -e "$checkout/.git" ] || fail "$checkout does not exist. Run bin/setup-wsj27 without --worktree first"
+    [ -e "$checkout/.git" ] || fail "$checkout does not exist. Run bin/wsj wt=main setup first"
   done
   if [ -e "$directory/.git" ]; then
     fail "$directory is a git worktree itself. Use another name or remove it"
   fi
-  new=no
+  # A new environment with the same name would get the old database
+  if [ ! -e "$directory/docker-compose.yml" ] &&
+    grep -q '^COMPOSE_PROJECT_NAME=' ".worktrees-config/$worktree" 2>/dev/null; then
+    fail "$directory was deleted by hand. To delete the rest, run: bin/wsj worktree remove $worktree"
+  fi
+  select_source
+  new=no settings_copied=no database_copied=no
   [ -e "$directory/$MAIN_WAGON" ] || new=yes
 
   mkdir -p "$directory"
@@ -792,11 +970,14 @@ set_up_worktree() {
   set_env "COMPOSE_PROJECT_NAME=$project" "DEV_CHECKOUT=$directory" "RAILS_UID=$(id -u)"
   create_worktrees
   write_compose_files
+  write_worktree_config
   allow_root_envrc
   write_envrc
   # 127.0.0.1, because the cookies of localhost belong to the main environment
+  warn_about_production_config "$directory/$SCRIPTS"
   write_scripts_config "$directory/$SCRIPTS" 127.0.0.1
   set_up_venv "$directory/$SCRIPTS" "$directory/.venv"
+  prepare_db_copy "$directory"
   echo
   if [ $new = yes ]; then
     copy_overrides
@@ -808,18 +989,18 @@ set_up_worktree() {
 
   if [ $build = yes ] && docker info >/dev/null 2>&1; then
     echo
-    copy_database "$directory"
-    # The person in the settings exists only in the copy of the database
-    settings=config/dev_only_settings.local.yml
-    if [ $database_copied = yes ] && [ -e "$MAIN_WAGON/$settings" ] && [ ! -e "$WAGON/$settings" ]; then
-      cp "$MAIN_WAGON/$settings" "$WAGON/$settings"
-      report ADD "copy of $MAIN_WAGON/$settings"
+    if [ -n "$db_from" ]; then
+      copy_db_source "$directory"
+    elif [ $seed_data = no ]; then
+      source_directory=$from
+      copy_database "$directory"
     fi
     check_database "$directory"
   fi
+  [ $settings_copied = no ] || [ -n "$login_person" ] || check_login_person
   set_up_dev_settings
 
-  start_app "$PWD/$directory" ../../bin/hit 127.0.0.1
+  start_app "$PWD/$directory" 127.0.0.1 "$worktree"
 }
 
 # relative_path <from> <to>, both absolute and without symlinks
@@ -834,23 +1015,25 @@ relative_path() {
   echo "${path:-.}"
 }
 
-# start_app <directory of the environment> <bin/hit from there> <host of the app>, without --start it
-# only shows the command
+# start_app <directory of the environment> <host of the app> <name>, without --start it only shows the
+# command
 start_app() {
-  url=http://$3:$(port DEV_RAILS_PORT)
+  main_directory=$(pwd -P)
+  url=http://$2:$(port DEV_RAILS_PORT)
   echo
   if [ $start = yes ]; then
-    (cd "$1" && "$2" up) || fail "the app does not start"
-    echo "The app starts at $url. The first start takes some minutes"
+    (cd "$1" && "$main_directory/bin/hit" up) || fail "the app does not start"
+    printf '%s\n' "The app starts at $(link "$url"). The first start takes some minutes"
   else
-    path=$(relative_path "$called_from" "$(cd "$1" && pwd -P)")
+    path=$(relative_path "$called_from" "$main_directory")
     case "$path" in
-      .) command= ;;
-      *[!A-Za-z0-9_./-]*) command="env -C '$path' " ;;
-      *) command="env -C $path " ;;
+      .) command=bin/wsj ;;
+      *[!A-Za-z0-9_./-]*) command="'$path/bin/wsj'" ;;
+      *) command=$path/bin/wsj ;;
     esac
-    echo "To start the app, run: $command$2 up"
-    echo "It then runs at $url"
+    if [ "$path" != . ] || [ "$3" != main ]; then command="$command wt=$3"; fi
+    echo "To start the app, run: $command up"
+    printf '%s\n' "It then runs at $(link "$url")"
   fi
 }
 
@@ -917,13 +1100,13 @@ seed_volume() {
   compose_in "$1" run --rm --no-deps -T --entrypoint bash rails -c "$2" </dev/null
 }
 
-# transfer_database <directory>, copies the database of the main environment. It gets its name at the
+# transfer_database <directory>, copies the database of $from. It gets its name at the
 # end, so an interrupted copy is never used
 transfer_database() {
   started=
   trap 'for name in $started; do compose_in "$name" stop postgres >/dev/null 2>&1 || :; done' EXIT
   trap 'exit 143' TERM
-  for name in . "$1"; do
+  for name in "$from" "$1"; do
     if ! postgres_runs "$name"; then
       started="$started $name"
       compose_in "$name" up -d --pull never postgres
@@ -935,14 +1118,17 @@ transfer_database() {
   query "$1" postgres "drop database if exists $copy"
   query "$1" postgres "create database $copy"
   # pg_restore fails if the dump is not complete
-  compose_in . exec -T postgres pg_dump -Fc -Z1 -U hitobito "$DEV_DATABASE" </dev/null |
+  compose_in "$from" exec -T postgres pg_dump -Fc -Z1 -U hitobito "$DEV_DATABASE" </dev/null |
     compose_in "$1" exec -T postgres pg_restore --exit-on-error -U hitobito -d "$copy"
   has_tables "$1" "$copy"
 
   # bin/agent does not start if the database is a dump
-  if seed_volume . "test -e /seed/dump-in-$DEV_DATABASE"; then
-    seed_volume "$1" "date > /seed/dump-in-$DEV_DATABASE"
-  fi
+  marker=$(seed_volume "$from" "if [ -e /seed/dump-in-$DEV_DATABASE ]; then echo yes; else echo no; fi")
+  case "$marker" in
+    yes) seed_volume "$1" "date > /seed/dump-in-$DEV_DATABASE" ;;
+    no) ;;
+    *) echo "cannot read the seed volume of $from_name"; exit 1 ;;
+  esac
   query "$1" postgres "drop database if exists $DEV_DATABASE"
   query "$1" postgres "alter database $copy rename to $DEV_DATABASE"
   seed_volume "$1" "date > /seed/done-$DEV_DATABASE"
@@ -950,14 +1136,13 @@ transfer_database() {
 
 # copy_database <directory>, only into an environment without a database
 copy_database() {
-  database_copied=no
   [ "$(database_state "$1")" = empty ] || return 0
-  if [ "$(database_state .)" != filled ]; then
-    report SKIP "copy of the database: the main environment has none"
+  if [ "$(database_state "$from")" != filled ]; then
+    report SKIP "copy of the database: $from_name has none"
   elif ! docker image inspect "$IMAGE_PREFIX/rails" >/dev/null 2>&1; then
-    report SKIP "copy of the database: the images do not exist. Run bin/setup-wsj27 without --worktree"
+    report SKIP "copy of the database: the images do not exist. Run bin/wsj wt=main setup"
   else
-    run_quietly ADD "copy of the database of the main environment" transfer_database "$1"
+    run_quietly ADD "copy of the database of $from_name" transfer_database "$1"
     database_copied=yes
   fi
 }
@@ -965,7 +1150,7 @@ copy_database() {
 check_database() {
   case "$(database_state "$1")" in
     filled) report OK "development database $DEV_DATABASE exists" ;;
-    empty) report SKIP "no development database yet. The first bin/hit up creates it, this takes some minutes" ;;
+    empty) report SKIP "no development database yet. The first start of the app creates it, this takes some minutes" ;;
     *) report SKIP "development database: postgres does not start. Check: docker compose up postgres" ;;
   esac
 }
@@ -979,8 +1164,21 @@ set_up_docker() {
     create_volumes
     pull_base_images
     build_images
+    copy_db_source .
     check_database .
   fi
+}
+
+# select_worktree <name>, main is the main environment
+select_worktree() {
+  case "$1" in
+    "" | [!a-z0-9]* | *[!a-z0-9_-]*)
+      fail "--worktree needs a name with only lower case letters, digits, - and _, not \"$1\""
+      ;;
+    main) worktree= ;;
+    *) worktree=$1 ;;
+  esac
+  selected=yes
 }
 
 # request_offset <offset or auto>
@@ -991,8 +1189,18 @@ request_offset() {
   requested_offset=$1
 }
 
-pull=no cache=yes build=yes start=no requested_offset= worktree=
-login_person= impersonate_delay=
+# The copy in worktrees/<name> cannot set up anything, so use the one of the main checkout
+here=$(cd "$(dirname "$0")/.." && pwd -P)
+case "$here" in
+  */worktrees/*/wsj27-anmeldung)
+    main_setup=${here%/worktrees/*}/bin/wsj-setup
+    [ -x "$main_setup" ] || fail "this is a part of a worktree, and $main_setup does not exist"
+    exec "$main_setup" "$@"
+    ;;
+esac
+
+pull=no cache=yes build=yes start=no requested_offset= worktree= selected=no
+login_person= impersonate_delay= requested_from= db_from= seed_data=no
 env_file=.env
 while [ $# -gt 0 ]; do
   # Read --option=value like --option value
@@ -1006,12 +1214,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --worktree)
       [ $# -gt 1 ] || fail "--worktree needs a name"
-      worktree=$2
-      case "$worktree" in
-        "" | [!a-z0-9]* | *[!a-z0-9_-]*)
-          fail "--worktree needs a name with only lower case letters, digits, - and _"
-          ;;
-      esac
+      select_worktree "$2"
       shift
       ;;
     --dev-env-id)
@@ -1048,6 +1251,19 @@ while [ $# -gt 0 ]; do
       esac
       shift
       ;;
+    --from)
+      [ -n "${2:-}" ] || fail "--from needs an environment: main, wt=<name> or env=<number>"
+      requested_from=$2
+      shift
+      ;;
+    --db-from)
+      case "${2:-}" in
+        "") fail "--db-from needs a source, see --help" ;;
+        none) db_from= seed_data=yes ;;
+        *) db_from=$2 seed_data=no ;;
+      esac
+      shift
+      ;;
     --pull) pull=yes ;;
     --no-cache) cache=no ;;
     --no-build) build=no ;;
@@ -1064,6 +1280,22 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+show_help_hint
+called_from=$(pwd -P)
+CDPATH='' cd "$(dirname "$0")/.."
+# Without --worktree, the directory of the caller selects the environment
+if [ $selected = no ]; then
+  inside=${called_from#"$(pwd -P)"/worktrees/}
+  if [ "$inside" != "$called_from" ]; then
+    select_worktree "${inside%%/*}"
+    report OK "worktree $worktree, because you are in its directory. For the main environment, add --worktree=main"
+  fi
+fi
+
+if [ -n "$requested_from" ] && [ -z "$worktree" ]; then
+  fail "--from needs --worktree=<name>. For the database of the main environment, use --db-from"
+fi
 if [ $build = no ] && { [ $pull = yes ] || [ $cache = no ]; }; then
   fail "--no-build does not fit together with --pull or --no-cache"
 fi
@@ -1071,23 +1303,22 @@ if [ $start = yes ]; then
   [ $build = yes ] || fail "--no-build does not fit together with --start"
   docker info >/dev/null 2>&1 || fail "--start needs docker, but docker is not running"
 fi
+if [ -n "$db_from" ]; then
+  [ $build = yes ] || fail "--no-build does not fit together with --db-from"
+  docker info >/dev/null 2>&1 || fail "--db-from needs docker, but docker is not running"
+fi
 
 if [ -n "$worktree" ] && [ "$requested_offset" = 0 ]; then
-  fail "--worktree does not fit together with --dev-env-id=0 or --port-offset=0: this is the main environment"
+  fail "--worktree does not fit together with --dev-env-id=0 or --port-offset=0: this is the main environment." \
+    "Use --worktree=main"
 fi
 if [ -n "$worktree" ] && { [ $pull = yes ] || [ $cache = no ]; }; then
-  fail "--worktree does not build images, so it does not fit together with --pull or --no-cache"
+  fail "--worktree does not build images, so it does not fit together with --pull or --no-cache." \
+    "Use --worktree=main"
 fi
 
-show_help_hint
 command -v git >/dev/null 2>&1 || fail "git is not installed"
-called_from=$(pwd -P)
-CDPATH='' cd "$(dirname "$0")/.."
-case "$PWD" in
-  */worktrees/*/wsj27-anmeldung)
-    fail "this is a part of a worktree. Run bin/setup-wsj27 of the main checkout: ${PWD%/worktrees/*}"
-    ;;
-esac
+check_db_source
 
 if [ -n "$worktree" ]; then
   set_up_worktree
@@ -1106,6 +1337,7 @@ WAGON_URL=${WAGON_URL:-${github}smeky42/$WAGON.git}
 SCRIPTS_URL=${SCRIPTS_URL:-${github}smeky42/$SCRIPTS.git}
 
 add_upstream . "$UPSTREAM_URL"
+set_env "COMPOSE_PROJECT_NAME=$(main_project)"
 # The files that the containers write must belong to the user of the host
 set_env "RAILS_UID=$(id -u)"
 set_ports
@@ -1123,8 +1355,10 @@ if [ -e "$SCRIPTS/.git" ]; then
 else
   clone "$SCRIPTS_URL" "$SCRIPTS_COMITISH" "$SCRIPTS"
 fi
+warn_about_production_config "$SCRIPTS"
 write_scripts_config "$SCRIPTS" localhost
 set_up_venv "$SCRIPTS" .venv
+prepare_db_copy .
 
 if [ -e "$WAGON/.git" ]; then
   compare_branch "$WAGON_COMITISH" "$WAGON"
@@ -1143,5 +1377,5 @@ if [ $build = yes ]; then
   set_up_docker
 fi
 
-start_app "$PWD" bin/hit localhost
+start_app "$PWD" localhost main
 echo "See README.md for the next steps"

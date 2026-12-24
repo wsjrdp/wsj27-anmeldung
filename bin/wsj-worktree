@@ -1,0 +1,449 @@
+#!/usr/bin/env bash
+#
+# Summary: create, list or remove a separate environment for a feature
+
+set -euo pipefail
+
+# With these variables of the shell, docker compose would use another environment than the selected one
+unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES ${!DEV_@}
+
+here="$(pwd -P)"
+own_root="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+source "$own_root/shell/environment.sh"
+root="$(main_checkout "$own_root")"
+# The copy in a worktree cannot remove itself
+if [ "$own_root" != "$root" ] && [ -x "$root/bin/wsj-worktree" ]; then exec "$root/bin/wsj-worktree" "$@"; fi
+source "$own_root/shell/find-environment.sh"
+source "$own_root/shell/branch-state.sh"
+
+usage() {
+  cat <<'USAGE'
+Usage: wsj worktree <command> [arguments]
+
+  new <name>      create worktrees/<name> with containers and a database of its own
+  list            show which worktrees are merged
+  remove <name>   delete a worktree with its database and its merged branches
+  prune           delete all merged worktrees, and the rest of those deleted by hand
+
+For the options of a command, run for example: wsj worktree new --help
+USAGE
+}
+
+usage_new() {
+  cat <<'USAGE'
+Usage: wsj worktree new <name> [options]
+
+Creates worktrees/<name> with a git worktree of each repository on the branch
+<name>, and with containers, a database and ports of its own. It gets the first
+free number.
+
+  --from <environment>
+                    copy this environment: main (the default), wt=<name> or
+                    env=<number>. The new branches start at the commits that are
+                    checked out there. The database, the active overrides and
+                    their settings (login bypass, impersonation button) are
+                    copied. Changes that are not committed are not copied
+  --db-from <from>  only the database from another place: prod, wt=<name>,
+                    env=<number>, dir=<path> or file=<path>. With none, it gets
+                    only the seed data
+  --start           start the app at the end
+  --dev-env-id <number>
+                    use this number, 1 to 6
+
+The other options of wsj setup work too, see wsj setup --help. Example:
+
+  wsj worktree new my-feature --start
+  wsj worktree new my-second-feature --from=wt=my-feature
+USAGE
+}
+
+usage_list() {
+  cat <<'USAGE'
+Usage: wsj worktree list
+
+Shows the state of each worktree. * is the one of the current directory. It gets
+the current state from GitHub first.
+
+  merged    all changes are in the main branches, also after a squash or a rebase
+  new       nobody committed to its branches
+  unmerged  some commits are not merged
+  broken    a part of it is missing
+  deleted   the directory was deleted by hand, but not the rest
+USAGE
+}
+
+usage_remove() {
+  cat <<'USAGE'
+Usage: wsj worktree remove <name> [--force]
+
+Deletes the containers, the database, the git worktrees and each branch that has
+no unmerged commits. Unmerged branches stay, and branches at GitHub are never
+deleted. It also cleans up if somebody deleted worktrees/<name> by hand.
+
+It shows what will be lost and asks first.
+
+  --force   do not ask, also if files are not committed
+USAGE
+}
+
+usage_prune() {
+  cat <<'USAGE'
+Usage: wsj worktree prune [--dry-run]
+
+Does the same as remove for all merged worktrees, and for those that were deleted
+by hand. It shows them and asks first. It skips:
+
+  - merged worktrees that run, or that have files that are not committed
+  - worktrees without a commit, because they can be new
+  - deleted worktrees with files that are left
+
+  --dry-run   only show what it would delete
+USAGE
+}
+
+# Relative to $root, with . for this repository
+repositories() {
+  local repo
+  echo .
+  for repo in "$root"/hitobito "$root"/hitobito_* "$root"/wsjrdp_scripts; do
+    if [ -d "$repo/.git" ]; then echo "${repo##*/}"; fi
+  done
+}
+
+checkout_name() { if [ "$1" = . ]; then echo wsj27-anmeldung; else echo "$1"; fi; }
+
+# admin_directory <name> <repository>, where git keeps the data of this worktree, also if the
+# worktree itself is deleted
+admin_directory() {
+  local file
+  for file in "$root/$2"/.git/worktrees/*/gitdir; do
+    if [ -e "$file" ] && [[ "/$(cat "$file")" = */"worktrees/$1/$(checkout_name "$2")/.git" ]]; then
+      dirname "$file"
+      return
+    fi
+  done
+}
+
+# config_value <name> <variable>, as it was when the worktree was created
+config_value() {
+  [ ! -e "$root/.worktrees-config/$1" ] || sed -n "s/^$2=//p" "$root/.worktrees-config/$1"
+}
+
+# worktree_branch <name> <repository>, empty if it has no branch
+worktree_branch() {
+  local admin
+  admin="$(admin_directory "$1" "$2")"
+  if [ -n "$admin" ]; then sed -n 's#^ref: refs/heads/##p' "$admin/HEAD"; else config_value "$1" BRANCH; fi
+}
+
+# The names of the directories, and of those that only git or .worktrees-config know
+names() {
+  local dir file path
+  {
+    for dir in "$root"/worktrees/*/; do
+      dir="${dir%/}"
+      if [ -d "$dir" ] && [ ! -e "$dir/.git" ]; then echo "${dir##*/}"; fi
+    done
+    for file in "$root"/.worktrees-config/*; do
+      if [ -f "$file" ]; then echo "${file##*/}"; fi
+    done
+    for file in "$root"/.git/worktrees/*/gitdir "$root"/*/.git/worktrees/*/gitdir; do
+      [ -e "$file" ] || continue
+      path="/$(cat "$file")"
+      path="${path%/*/.git}"
+      if [[ "$path" = */worktrees/* ]] && [[ "$path" != */.claude/* ]]; then echo "${path##*/}"; fi
+    done
+  } | sort -u
+}
+
+check_name() {
+  [ -n "${1:-}" ] || fail "a name is missing, see wsj worktree $command --help"
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "$1 is not a valid name"
+}
+
+check_exists() {
+  check_name "${1:-}"
+  names | grep -xF -e "$1" >/dev/null || fail "worktrees/$1 does not exist. The worktrees are: $(names | paste -sd ' ' -)"
+}
+
+fetch() {
+  local repo ssh
+  echo "Getting the current state from GitHub"
+  while read -r repo; do
+    {
+      ssh="${GIT_SSH_COMMAND:-$(git -C "$root/$repo" config core.sshCommand || echo ssh)}"
+      GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="$ssh -o BatchMode=yes -o ConnectTimeout=10" \
+        git -C "$root/$repo" fetch -q origin </dev/null >/dev/null 2>&1 ||
+        echo "SKIP  $(checkout_name "$repo"): git fetch failed, using the last known state" >&2
+    } &
+  done < <(repositories)
+  wait
+}
+
+# With docker compose, but without its files, because they can be missing
+project_name() {
+  local name
+  name="$(env_value "$root/worktrees/$1" COMPOSE_PROJECT_NAME)"
+  name="${name:-$(config_value "$1" COMPOSE_PROJECT_NAME)}"
+  echo "${name:-$(basename "$root" | tr '[:upper:]' '[:lower:]')-$1}"
+}
+
+docker_ids() { docker "$1" ls -q "${@:3}" --filter "label=com.docker.compose.project=$2"; }
+
+is_running() { [ -n "$(docker_ids container "$(project_name "$1")" 2>/dev/null)" ]; }
+
+is_broken() {
+  local repo
+  while read -r repo; do
+    git -C "$root/worktrees/$1/$(checkout_name "$repo")" rev-parse --git-dir >/dev/null 2>&1 || return 0
+    # Otherwise git would use the repository around the worktree
+    [ -f "$root/worktrees/$1/$(checkout_name "$repo")/.git" ] || return 0
+  done < <(repositories)
+  return 1
+}
+
+# True if no git worktree is left. The containers can write files again after the deletion
+is_deleted() {
+  local repo
+  while read -r repo; do
+    [ ! -e "$root/worktrees/$1/$(checkout_name "$repo")/.git" ] || return 1
+  done < <(repositories)
+}
+
+# remaining_files <name>, those that neither our scripts nor the containers wrote
+remaining_files() {
+  [ ! -d "$root/worktrees/$1" ] ||
+    (cd "$root/worktrees/$1" && find . \( -path ./hitobito/public/packs\* -o -path ./hitobito/log -o \
+      -path ./hitobito/tmp -o -path ./hitobito/node_modules \) -prune -o \( -type f -o -type l \) \
+      ! -name .DS_Store ! -path ./docker-compose.yml ! -path ./.env ! -path ./.envrc ! -path ./.venv \
+      ! -path ./wsj27-anmeldung/.env -print)
+}
+
+# ignored_files <name>, those that Git ignores, but that no script wrote
+ignored_files() {
+  local repo checkout
+  while read -r repo; do
+    checkout="$root/worktrees/$1/$(checkout_name "$repo")"
+    [ -e "$checkout/.git" ] || continue
+    git -C "$checkout" status --porcelain --ignored -- '.envrc' 'config/*.local.yml' '*.local.md' 2>/dev/null |
+      sed -n -e '/dev_only_settings\.local\.yml$/d' -e "s|^!! |  $(checkout_name "$repo"): !! |p"
+  done < <(repositories)
+}
+
+# other_files <name>, the entries of the directory that belong to no checkout and that no script wrote
+other_files() {
+  local path checkouts repo
+  checkouts="$(repositories | while read -r repo; do checkout_name "$repo"; done)"
+  for path in "$root/worktrees/$1"/* "$root/worktrees/$1"/.[!.]*; do
+    [ -e "$path" ] || [ -L "$path" ] || continue
+    case "${path##*/}" in docker-compose.yml | .env | .envrc | .venv | .DS_Store) continue ;; esac
+    if ! grep -qxF -e "${path##*/}" <<<"$checkouts"; then echo "${path##*/}"; fi
+  done
+}
+
+# unsaved_files <name>, what a removal would delete for good
+unsaved_files() {
+  if is_deleted "$1"; then
+    remaining_files "$1" | sed 's/^/  /'
+  else
+    "$root/bin/worktree" _unsaved "$1"
+    ignored_files "$1"
+    other_files "$1" | sed 's/^/  /'
+  fi
+}
+
+# describe <name>, sets $state and $details
+describe() {
+  local repo branch unsaved
+  state=new details=""
+  while read -r repo; do
+    branch="$(worktree_branch "$1" "$repo")"
+    if [ -z "$branch" ]; then
+      if [ -n "$(admin_directory "$1" "$repo")" ]; then
+        state=unmerged
+        details="$details$(checkout_name "$repo"): no branch, only a commit is checked out"$'\n'
+      fi
+      continue
+    fi
+    git -C "$root/$repo" show-ref --quiet --verify "refs/heads/$branch" || continue
+    case "$(branch_state "$root/$repo" "$branch")" in
+      merged) if [ "$state" = new ]; then state=merged; fi ;;
+      unmerged)
+        state=unmerged
+        details="$details$(checkout_name "$repo"): branch $branch, commits that are not merged: $(unmerged_commits "$root/$repo" "$branch")"$'\n'
+        ;;
+      contained)
+        state=unmerged
+        details="$details$(checkout_name "$repo"): branch $branch is only merged into another branch"$'\n'
+        ;;
+    esac
+  done < <(repositories)
+  if is_deleted "$1"; then state=deleted; elif is_broken "$1"; then state=broken; fi
+  unsaved="$(unsaved_files "$1" | wc -l | tr -d ' ')"
+  if [ "$unsaved" != 0 ]; then details="${details}files that are not committed: $unsaved"$'\n'; fi
+}
+
+new() {
+  local name="${1:-}" argument number=(--dev-env-id=auto)
+  check_name "$name"
+  shift
+  if [ -e "$root/worktrees/$name/docker-compose.yml" ]; then
+    fail "worktrees/$name exists. To update it, run: wsj wt=$name setup"
+  fi
+  for argument in "$@"; do
+    case "$argument" in
+      --dev-env-id* | --port-offset*) number=() ;;
+      --worktree*) fail "the name is already given: $name" ;;
+    esac
+  done
+  exec "$root/bin/wsj-setup" --worktree="$name" ${number[@]+"${number[@]}"} "$@"
+}
+
+list() {
+  local name state details mark
+  [ $# = 0 ] || fail "unknown argument $1, see wsj worktree list --help"
+  if [ -z "$(names)" ]; then
+    echo "There are no worktrees. To create one, run: wsj worktree new <name>"
+    return
+  fi
+  fetch
+  printf '%-1s %-20s %s\n' "" NAME STATE
+  while read -r name; do
+    describe "$name"
+    mark=
+    case "$here/" in "$root/worktrees/$name"/*) mark="*" ;; esac
+    printf '%-1s %-20s %s\n' "$mark" "$name" "$state"
+    if [ -n "$details" ]; then sed 's/^/      /' <<<"${details%$'\n'}"; fi
+  done < <(names)
+}
+
+# remove_rest <name>, what bin/worktree does not find if something was deleted by hand
+remove_rest() {
+  local project kind ids repo admin branch
+  if [ ! -e "$root/worktrees/$1/docker-compose.yml" ]; then
+    project="$(project_name "$1")"
+    # The containers first, because they use the others
+    for kind in container network volume; do
+      if [ "$kind" = container ]; then ids="$(docker_ids "$kind" "$project" --all)"; else ids="$(docker_ids "$kind" "$project")"; fi
+      [ -n "$ids" ] || continue
+      # shellcheck disable=SC2086
+      if [ "$kind" = container ]; then docker rm -f $ids >/dev/null; else docker "$kind" rm $ids >/dev/null; fi
+      echo "deleted ${kind}s of $project: $(wc -w <<<"$ids" | tr -d ' ')"
+    done
+  fi
+  while read -r repo; do
+    admin="$(admin_directory "$1" "$repo")"
+    if [ -e "$root/worktrees/$1/$(checkout_name "$repo")/.git" ]; then continue; fi
+    branch="$(worktree_branch "$1" "$repo")"
+    if [ -n "$admin" ]; then rm -rf "${admin:?}"; fi
+    if [ -n "$branch" ] && git -C "$root/$repo" show-ref --quiet --verify "refs/heads/$branch"; then
+      delete_branch "$root/$repo" "$branch"
+    fi
+  done < <(repositories)
+}
+
+# remove_worktree <name>, without a question
+remove_worktree() {
+  local entry
+  remove_rest "$1"
+  # It also deletes the database that bin/worktree run created, so call it without the directory too
+  mkdir -p "$root/worktrees/$1"
+  "$root/bin/worktree" remove "$1" --force && return
+  # Delete the other files only if all checkouts are deleted
+  is_deleted "$1" && [ -n "$(other_files "$1")" ] || return 1
+  other_files "$1" | while read -r entry; do rm -rf "${root:?}/worktrees/${1:?}/${entry:?}"; done
+  "$root/bin/worktree" remove "$1" --force
+}
+
+confirm() {
+  local answer
+  [ -t 0 ] || fail "run this command in a terminal to confirm"
+  read -r -p "$1 (y = yes, Enter = no) " answer || true
+  [ "$answer" = y ] || exit 1
+}
+
+check_docker() {
+  docker info >/dev/null 2>&1 || fail "docker does not run. It is necessary to delete the containers and the database"
+}
+
+remove() {
+  local name="${1:-}" state details unsaved
+  check_exists "$name"
+  case "${2:-}" in "" | --force) ;; *) fail "unknown argument $2, see wsj worktree remove --help" ;; esac
+  check_docker
+  fetch
+  describe "$name"
+  if [ "${2:-}" != --force ]; then
+    echo "worktrees/$name is $state"
+    if [ -n "$details" ]; then sed 's/^/  /' <<<"${details%$'\n'}"; fi
+    unsaved="$(unsaved_files "$name")"
+    if [ -n "$unsaved" ]; then echo "These files are not committed, they will be lost:"$'\n'"$unsaved"; fi
+    echo "Its containers and its database will be deleted. Branches with unmerged commits stay."
+    confirm "Remove worktrees/$name?"
+  fi
+  cd "$root"
+  remove_worktree "$name"
+}
+
+prune() {
+  local dry_run=no name state details removable=()
+  case "${1:-}" in
+    "") ;;
+    --dry-run) dry_run=yes ;;
+    *) fail "unknown argument $1, see wsj worktree prune --help" ;;
+  esac
+  check_docker
+  fetch
+  while read -r name; do
+    describe "$name"
+    if [ "$state" = deleted ] && [ -z "$(remaining_files "$name")" ]; then
+      echo "remove  $name: deleted by hand"
+      if [ -n "$details" ]; then sed 's/^/        /' <<<"${details%$'\n'}"; fi
+      removable+=("$name")
+    elif [ "$state" = deleted ]; then
+      echo "keep    $name: deleted by hand, but files are left. To delete them: wsj worktree remove $name"
+    elif [ "$state" != merged ]; then
+      echo "keep    $name: $state"
+    elif [ -n "$details" ]; then
+      echo "keep    $name: merged, but it has files that are not committed"
+    elif is_running "$name"; then
+      echo "keep    $name: merged, but it runs. To stop it: wsj wt=$name down"
+    else
+      echo "remove  $name: merged"
+      removable+=("$name")
+    fi
+  done < <(names)
+  if [ ${#removable[@]} = 0 ]; then
+    echo "Nothing to remove"
+    return
+  fi
+  if [ $dry_run = yes ]; then return; fi
+  confirm "Remove ${removable[*]} with the databases?"
+  cd "$root"
+  for name in "${removable[@]}"; do remove_worktree "$name"; done
+}
+
+for argument in "$@"; do
+  case "$argument" in
+    -h | --help)
+      case "$1" in
+        new | list | remove | prune) "usage_$1" ;;
+        *) usage ;;
+      esac
+      exit
+      ;;
+  esac
+done
+
+command="${1:-}"
+[ $# = 0 ] || shift
+case "$command" in
+  new) new "$@" ;;
+  list) list "$@" ;;
+  remove) remove "$@" ;;
+  prune) prune "$@" ;;
+  # Internal, for other scripts
+  _names) names ;;
+  "") usage >&2; exit 1 ;;
+  *) fail "unknown command $command, see wsj worktree --help" ;;
+esac
