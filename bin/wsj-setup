@@ -59,6 +59,9 @@ and builds the docker images. You can run it again at any time.
               act as this person without a login
   --impersonate-delay <milliseconds>
               the wait for the impersonation button, 0 for no wait
+  --smtp-server <name>
+              the server that gets the mails of the app and shows them:
+              mailcatcher (the default) or mailpit. Both use the same ports
   --db-from <source>
               replace the development database with a copy of <source>: prod,
               wt=<name>, env=<number>, dir=<path> or file=<path>, like in
@@ -167,6 +170,62 @@ set_env() {
     printf '%s\n' "$content" >"$env_file"
     report OK "${setting%%=*} in $env_file is now ${setting#*=}"
   done
+}
+
+# put_env <name=value...>, writes the values to $env_file without a question
+put_env() {
+  for setting in "$@"; do
+    [ "$(env_value "${setting%%=*}")" != "${setting#*=}" ] || continue
+    content=$(sed "/^${setting%%=*}=/d" "$env_file")
+    printf '%s\n' "$content" "$setting" >"$env_file"
+    report ADD "$setting in $env_file"
+  done
+}
+
+check_smtp_server() {
+  [ "$smtp_server" = mailpit ] || return 0
+  grep -q DEV_MAILPIT_SCALE "$docker_files/docker-compose.yml" ||
+    fail "$docker_files/docker-compose.yml has no mailpit. Update the branch of wsj27-anmeldung"
+}
+
+# Write the SMTP server to $env_file. Without --smtp-server, it stays as it is
+set_smtp_server() {
+  old_smtp_server=$(env_value DEV_SMTP_SERVER)
+  smtp_server=${smtp_server:-${old_smtp_server:-mailcatcher}}
+  check_smtp_server
+  case "$smtp_server" in
+    mailcatcher) put_env DEV_SMTP_SERVER=mailcatcher DEV_MAILCATCHER_SCALE=1 DEV_MAILPIT_SCALE=0 ;;
+    mailpit) put_env DEV_SMTP_SERVER=mailpit DEV_MAILCATCHER_SCALE=0 DEV_MAILPIT_SCALE=1 ;;
+    *) fail "DEV_SMTP_SERVER in $env_file is $smtp_server, expected mailcatcher or mailpit" ;;
+  esac
+  [ "$old_smtp_server" = "$smtp_server" ] || put_env DEV_SMTP_SERVER_VERSION=
+  report OK "the SMTP server is $smtp_server"
+}
+
+# compare_smtp_server_of_app <directory of the environment>
+compare_smtp_server_of_app() {
+  [ $start = no ] || return 0
+  # shellcheck disable=SC2016 # the container expands the variables
+  used=$(compose_in "$1" exec -T rails sh -c 'echo "$DEV_SMTP_SERVER $DEV_SMTP_SERVER_VERSION"' </dev/null 2>/dev/null) ||
+    return 0
+  [ "$used" = "$smtp_server $(env_value DEV_SMTP_SERVER_VERSION)" ] ||
+    report DIFF "the running app does not use the SMTP server settings of $env_file. Run wsj up"
+}
+
+# set_smtp_server_version <directory of the environment>, asks the image for it
+set_smtp_server_version() {
+  image=$(compose_in "$1" config --images "$smtp_server" 2>/dev/null) || return 0
+  case "$smtp_server" in
+    mailcatcher) set -- "$image" mailcatcher --version ;;
+    mailpit) set -- "$image" version --no-release-check ;;
+  esac
+  version=$(docker run --rm --pull never --network none "$@" 2>/dev/null | sed -n 's/.* v\([0-9][0-9.]*\).*/\1/p')
+  if [ -n "$version" ]; then
+    put_env "DEV_SMTP_SERVER_VERSION=$version"
+    report OK "the version of $smtp_server is $version"
+  else
+    report SKIP "DEV_SMTP_SERVER_VERSION: the image of $smtp_server does not show its version"
+  fi
 }
 
 # missing_settings <name=value...>, those without a value in $env_file
@@ -1095,6 +1154,7 @@ set_up_worktree() {
 
   select_docker_files
   check_image_options
+  check_smtp_server
   mkdir -p "$directory"
   lock_env_ids
   set_ports
@@ -1105,6 +1165,7 @@ set_up_worktree() {
   # The branch can have services that the source does not have
   # shellcheck disable=SC2046 # one argument for each line
   set_env $(missing_settings $(ports_with_offset "$(current_offset)"))
+  set_smtp_server
   write_compose_files
   write_worktree_config
   allow_root_envrc
@@ -1130,6 +1191,7 @@ set_up_worktree() {
       build_images "$directory"
       copy_gems "$directory"
     fi
+    set_smtp_server_version "$directory"
     if [ -n "$db_from" ]; then
       copy_db_source "$directory"
     elif [ $seed_data = no ]; then
@@ -1143,6 +1205,7 @@ set_up_worktree() {
   [ $settings_copied = no ] || [ -n "$login_person" ] || check_login_person
   set_up_dev_settings
 
+  compare_smtp_server_of_app "$directory"
   start_app "$PWD/$directory" 127.0.0.1 "$worktree"
 }
 
@@ -1307,6 +1370,7 @@ set_up_docker() {
     create_volumes
     pull_base_images .
     build_images .
+    set_smtp_server_version .
     copy_db_source .
     check_database .
   fi
@@ -1336,7 +1400,7 @@ request_offset() {
 bin=$(CDPATH='' cd "$(dirname "$0")" && /bin/pwd -P)
 
 pull=no cache=yes build=yes start=no requested_offset= worktree= selected=no
-login_person= impersonate_delay= requested_from= db_from= seed_data=no
+login_person= impersonate_delay= smtp_server= requested_from= db_from= seed_data=no
 env_file=.env docker_files=.
 while [ $# -gt 0 ]; do
   # Read --option=value like --option value
@@ -1384,6 +1448,13 @@ while [ $# -gt 0 ]; do
       impersonate_delay=$2
       case "$impersonate_delay" in
         "" | *[!0-9]* | 0?*) fail "--impersonate-delay needs a number of milliseconds" ;;
+      esac
+      shift
+      ;;
+    --smtp-server)
+      case "${2:-}" in
+        mailcatcher | mailpit) smtp_server=$2 ;;
+        *) fail "--smtp-server needs mailcatcher or mailpit" ;;
       esac
       shift
       ;;
@@ -1474,6 +1545,7 @@ set_env "COMPOSE_PROJECT_NAME=$(main_project)"
 # The files that the containers write must belong to the user of the host
 set_env "RAILS_UID=$(id -u)"
 set_ports
+set_smtp_server
 allow_root_envrc
 
 if [ -e hitobito/.git ]; then
@@ -1510,5 +1582,6 @@ if [ $build = yes ]; then
   set_up_docker
 fi
 
+compare_smtp_server_of_app .
 start_app "$PWD" localhost main
 echo "See README.md for the next steps"

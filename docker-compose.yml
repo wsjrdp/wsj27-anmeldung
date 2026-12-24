@@ -16,12 +16,16 @@ services:
         condition: service_healthy
       mailcatcher:
         condition: service_healthy
+      mailpit:
+        condition: service_healthy
       webpack:
         condition: service_started
     env_file: docker/rails/env
     environment:
       WEBPACKER_DEV_SERVER_HOST: webpack
       BUNDLE_GEMFILE: Gemfile.local
+      DEV_SMTP_SERVER: ${DEV_SMTP_SERVER:-mailcatcher}
+      DEV_SMTP_SERVER_VERSION: ${DEV_SMTP_SERVER_VERSION:-}
       #SKIP_SEEDS: 1
     ports:
       - "127.0.0.1:${DEV_RAILS_PORT:-3000}:3000"
@@ -110,6 +114,8 @@ services:
       SKIP_SEEDS: 1
       SKIP_BUNDLE_INSTALL: 1
       BUNDLE_GEMFILE: Gemfile.local
+      DEV_SMTP_SERVER: ${DEV_SMTP_SERVER:-mailcatcher}
+      DEV_SMTP_SERVER_VERSION: ${DEV_SMTP_SERVER_VERSION:-}
     depends_on:
       rails:
         condition: service_healthy
@@ -117,12 +123,16 @@ services:
         condition: service_healthy
       mailcatcher:
         condition: service_healthy
+      mailpit:
+        condition: service_healthy
     healthcheck:
       disable: true
 
   # Dependencies
+  # Either mailcatcher or mailpit runs, the other one has the scale 0
   mailcatcher:
     image: wsj27-anmeldung/mailcatcher
+    scale: ${DEV_MAILCATCHER_SCALE:-1}
     restart: unless-stopped
     build:
       context: ./docker/mailcatcher
@@ -133,6 +143,27 @@ services:
       test: ["CMD", "curl", "--fail", "http://localhost:1080"]
       interval: 5s
       timeout: 5s
+
+  mailpit:
+    image: ghcr.io/axllent/mailpit:v1.28
+    scale: ${DEV_MAILPIT_SCALE:-0}
+    restart: unless-stopped
+    environment:
+      MP_UI_BIND_ADDR: 0.0.0.0:1080
+      # Accept and keep all mails, like mailcatcher
+      MP_SMTP_AUTH_ACCEPT_ANY: 1
+      MP_SMTP_AUTH_ALLOW_INSECURE: 1
+      MP_SMTP_MAX_RECIPIENTS: 10000
+      MP_MAX_MESSAGES: 0
+      MP_DISABLE_VERSION_CHECK: 1
+    ports:
+      - "127.0.0.1:${DEV_SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${DEV_MAILCATCHER_PORT:-1080}:1080"
+    networks:
+      default:
+        # The app sends its mails to this host
+        aliases:
+          - mailcatcher
 
   postgres:
     image: postgres:16

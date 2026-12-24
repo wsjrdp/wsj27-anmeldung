@@ -51,6 +51,8 @@ the first free number.
   --start           start the app at the end
   --dev-env-id <number>
                     use this number, 1 to 6
+  --smtp-server <name>
+                    mailcatcher (the default) or mailpit
 
 The other options of wsj setup work too, see wsj setup --help. Example:
 
