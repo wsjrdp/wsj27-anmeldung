@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+#
+# Summary: list the environments with their address and state
+
+set -euo pipefail
+
+here="$(pwd -P)"
+root="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+source "$root/shell/environment.sh"
+root="$(main_checkout "$root")"
+
+usage() {
+  cat <<'EOF'
+Usage: wsj env
+
+List the main environment and those of the worktrees. * is the environment of
+the current directory. The state is the one of the app:
+
+  running     the app answers
+  starting    the app starts, the first time this takes some minutes
+  unhealthy   the app runs, but does not answer. See wsj rails logs
+  no app      only other containers run, for example postgres
+  stopped     nothing runs
+  unknown     docker does not run
+EOF
+}
+
+project_name() {
+  local name
+  name="$(env_value "$1" COMPOSE_PROJECT_NAME)"
+  echo "${name:-$(basename "$1" | tr '[:upper:]' '[:lower:]')}"
+}
+
+# state <directory of the environment>
+state() {
+  local project services
+  if [ "$docker_runs" = no ]; then
+    echo unknown
+    return
+  fi
+  project="$(project_name "$1")"
+  services="$(sed -n "s/^$project|//p" <<<"$containers")"
+  case "$services" in
+    "") echo stopped ;;
+    *"rails|"*"(health: starting)"*) echo starting ;;
+    *"rails|"*"(unhealthy)"*) echo unhealthy ;;
+    *"rails|"*) echo running ;;
+    *) echo "no app" ;;
+  esac
+}
+
+# link <url>, padded for the column. In a terminal, it is a link (OSC 8)
+link() {
+  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then
+    printf '\033]8;;%s\033\\%s\033]8;;\033\\%*s' "$1" "$1" $((url_width - ${#1})) ""
+  else
+    printf "%-${url_width}s" "$1"
+  fi
+}
+
+case "${1:-}" in
+  "") ;;
+  -h | --help) usage; exit ;;
+  *) echo "ERROR unknown argument $1, see wsj env --help" >&2; exit 1 ;;
+esac
+
+docker_runs=yes
+# Of the other services, only the name matters
+containers="$(docker ps --filter label=com.docker.compose.project --format \
+  '{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Status}}' 2>/dev/null |
+  sed '/|rails|/!s/|[^|]*$//')" || docker_runs=no
+
+current=
+case "$here/" in "$root"/*) current="$(environment_dir "$root")" ;; esac
+
+url_width=24
+row='%-1s %-20s %-7s '
+printf "$row%-${url_width}s %s\n" "" NAME NUMBER URL STATE
+while read -r dir; do
+  name="${dir##*/}" host=127.0.0.1 mark=
+  if [ "$dir" = "$root" ]; then name=main host=localhost; fi
+  if [ "$dir" = "$current" ]; then mark="*"; fi
+  number="$(env_number "$dir")"
+  port="$(env_value "$dir" DEV_RAILS_PORT)"
+  printf "$row" "$mark" "$name" "${number:--}"
+  link "http://$host:${port:-3000}"
+  echo " $(state "$dir")"
+done < <(env_dirs "$root")

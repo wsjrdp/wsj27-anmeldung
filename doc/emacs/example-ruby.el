@@ -51,7 +51,7 @@
     (rspec-install-snippets)))
 
 ;; Ruby REPL: M-x inf-ruby-console-auto in the core repo for a rails
-;; console; `bin/hit rails attach' in a terminal attaches to pry in Docker
+;; console; `wsj rails attach' in a terminal attaches to pry in Docker
 (use-package inf-ruby
   :hook ((ruby-mode ruby-ts-mode) . inf-ruby-minor-mode))
 

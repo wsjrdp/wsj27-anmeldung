@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+#
+# Summary: open a shell with the environment for tools on the host
+
+set -euo pipefail
+
+source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../shell/host-env.sh"
+
+usage() {
+  cat <<'USAGE'
+Usage: wsj shell [shell] [-c <command> | arguments]
+
+Opens a shell with Ruby, the gems, Python, the PostgreSQL tools and the database
+of the current environment, also without direnv. Examples:
+
+  wsj shell
+  wsj wt=foo shell fish
+  wsj shell bash -c 'cd hitobito_wsjrdp_2027 && rspec spec/models'
+
+Without a name, it opens the shell that you use now, also if a script or a
+program calls it. If it finds none, it opens your login shell.
+
+With -c, the shell runs the command and ends. The shell gets all arguments after
+its name. For scripts, use bash: zsh reads ~/.zshenv also with -c, and this file
+can change the PATH.
+
+To leave it, run exit. WSJ_HOST_ENV contains the directory of the environment.
+USAGE
+}
+
+# is_shell <name>
+is_shell() {
+  case "$1" in
+    sh | bash | zsh | fish | ksh | mksh | dash | tcsh | csh | nu | elvish | pwsh) true ;;
+    *) false ;;
+  esac
+}
+
+# is_interactive <arguments of a shell>. A shell that runs a script or -c has an argument without -
+is_interactive() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      # Commands that fish runs before the prompt
+      -C | --init-command*) return 0 ;;
+      # Options with a value
+      --rcfile | --init-file | -o | +o | -O | +O) [ $# -lt 2 ] || shift ;;
+      -*) ;;
+      *) return 1 ;;
+    esac
+    shift
+  done
+}
+
+# The next interactive shell among the parent processes, otherwise the login shell
+current_shell() {
+  local pid="$PPID" parent args program name
+  while [ "${pid:-0}" -gt 1 ]; do
+    read -r parent args < <(ps -ww -o ppid= -o args= -p "$pid" 2>/dev/null) || break
+    # Without quotes, to get the single arguments. set -f keeps a * in them
+    # shellcheck disable=SC2086
+    set -- $args
+    # A login shell has the name -zsh
+    program="${1:-}"
+    program="${program#-}"
+    name="${program##*/}"
+    [ $# = 0 ] || shift
+    if is_shell "$name" && is_interactive "$@"; then
+      if [ "$program" = "$name" ] && [ "$name" = "$(basename "${SHELL:-}")" ]; then program="$SHELL"; fi
+      if command -v "$program"; then return; fi
+    fi
+    pid="$parent"
+  done
+  echo "${SHELL:-/bin/sh}"
+}
+
+case "${1:-}" in
+  -h | --help) usage; exit ;;
+  "" | -c)
+    if [ "${1:-}" = -c ] && [ $# = 1 ]; then echo "ERROR -c needs a command" >&2; exit 1; fi
+    shell="$(set -f; current_shell)"
+    ;;
+  -*) echo "ERROR unknown option $1, see wsj shell --help" >&2; exit 1 ;;
+  *)
+    shell="$(command -v "$1")" || { echo "ERROR $1 is not installed" >&2; exit 1; }
+    is_shell "$(basename "$shell")" || { echo "ERROR $1 is not a shell. To run a program, use wsj exec" >&2; exit 1; }
+    shift
+    ;;
+esac
+use_host_env
+# direnv in the new shell must not restore the environment of the old one
+unset DIRENV_DIR DIRENV_FILE DIRENV_DIFF DIRENV_WATCHES
+if [ $# = 0 ]; then echo "Environment $WSJ_HOST_ENV in $(basename "$shell"). To leave it, run exit"; fi
+exec "$shell" "$@"

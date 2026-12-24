@@ -1,0 +1,394 @@
+#!/usr/bin/env bash
+#
+# Summary: copy a database, also from production, or connect to it
+#
+# It finds the environments, the Python scripts of wsjrdp_scripts copy the data.
+
+set -euo pipefail
+
+# With these variables of the shell, docker compose would use another environment than the selected one
+unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES ${!DEV_@}
+
+start_dir="$PWD"
+root="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+source "$root/shell/environment.sh"
+root="$(main_checkout "$root")"
+source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../shell/find-environment.sh"
+scripts="$root/wsjrdp_scripts"
+source "$root/docker/postgres.env"
+database="$POSTGRES_DB"
+marker="/seed/dump-in-$database"
+
+usage() {
+  cat <<'EOF'
+Usage: wsj db copy [options] <from> <to>
+       wsj db console
+
+console opens psql in the database of the current environment, to run SQL. It
+needs the running postgres container.
+
+copy replaces the database <to> with a copy of <from>. Both are one of:
+
+  wt=<name>      environment in worktrees/<name>, wt=main is the main one
+  env=<number>   environment with this number, env=0 is the main one
+  dir=<path>     environment of this directory, dir=. is the current one
+  file=<path>    dump file. As <to>, it must be new and end with .dump
+  prod           production, only as <from>
+
+Options of copy:
+  -n, --dry-run  only show what would be copied
+  -y, --yes      do not ask before a database is replaced
+  --no-restart   do not restart the app of <to>. At the start, Rails migrates
+                 the database
+  -h, --help     show this help
+
+Examples:
+  wsj db copy env=2 env=3
+  wsj db copy wt=foo wt=bar
+  wsj db copy wt=foo file=dumps/foo.dump
+  wsj db copy file=dumps/foo.dump wt=bar
+  wsj db copy prod wt=main
+EOF
+}
+
+# --- Environments ---
+
+find_by_directory() {
+  local dir checkout
+  dir="$(cd "$(absolute_path "$1")" 2>/dev/null && pwd -P)" || fail "dir=$1 is not a directory"
+  checkout="$dir"
+  until [ -e "$checkout/bin/wsj-setup" ] && [ -e "$checkout/docker-compose.yml" ]; do
+    [ "$checkout" != / ] || fail "dir=$1 is not in a checkout of wsj27-anmeldung"
+    checkout="$(dirname "$checkout")"
+  done
+  cd "$dir"
+  environment_dir "$(main_checkout "$checkout")"
+}
+
+# zsh does not replace the ~ in file=~/x
+absolute_path() {
+  case "$1" in
+    "~") echo "$HOME" ;;
+    "~/"*) echo "$HOME/${1#"~/"}" ;;
+    /*) echo "$1" ;;
+    *) echo "$start_dir/$1" ;;
+  esac
+}
+
+# --- Docker ---
+
+compose() {
+  local dir="$1"
+  shift
+  docker compose --project-directory "$dir" "$@" </dev/null
+}
+
+is_running() {
+  [ -n "$(compose "$1" ps -q --status running "$2" 2>/dev/null)" ]
+}
+
+# docker compose ps does not show the containers of docker compose run
+agent_runs() {
+  local project
+  project="$(compose "$1" config | sed -n 's/^name: //p')"
+  [ -n "$(docker ps -q --filter "label=com.docker.compose.project=$project" \
+    --filter label=com.docker.compose.service=agent)" ]
+}
+
+query() {
+  compose "$1" exec -T postgres psql -U "$POSTGRES_USER" -d "$2" -qtAc "$3"
+}
+
+database_oid() {
+  query "$1" postgres "select oid from pg_database where datname = '$database'"
+}
+
+in_seed_volume() {
+  compose "$1" run --rm --no-deps -T --entrypoint bash rails -c "$2"
+}
+
+started_postgres=()
+
+start_postgres() {
+  ! is_running "$1" postgres || return 0
+  echo "Start postgres of the $(env_name "$1")"
+  started_postgres+=("$1")
+  compose "$1" up -d --pull never --wait postgres >/dev/null 2>&1 ||
+    fail "postgres of the $(env_name "$1") does not start"
+}
+
+# --- Python ---
+
+# run_script <config> <config directory> <arguments for uv run...>
+run_script() (
+  unset VIRTUAL_ENV UV_PROJECT_ENVIRONMENT WSJRDP_SCRIPTS_CONFIG WSJRDP_SCRIPTS_START_TIME
+  [ -z "$1" ] || export WSJRDP_SCRIPTS_CONFIG="$1" WSJRDP_SCRIPTS_CONFIG_DIR="$2"
+  shift 2
+  cd "$scripts"
+  uv run --no-sync "$@"
+)
+
+# A config-dev.local.yml can point to the database of another environment
+check_config() {
+  local actual expected
+  expected="$(postgres_port "$1")/$database"
+  [ -e "$1/wsjrdp_scripts/config-dev.yml" ] || fail "$1/wsjrdp_scripts is not checked out"
+  actual="$(run_script config-dev.yml "$1/wsjrdp_scripts" python - <<'EOF'
+import wsjrdp2027
+
+config = wsjrdp2027.WsjRdpContextConfig.from_file()
+tunnel = " (SSH)" if config.needs_db_ssh_tunnel else ""
+print(f"{config.db_host}:{config.db_port}/{config.db_name}{tunnel}")
+EOF
+  )" || fail "cannot read the dev config of the $(env_name "$1")"
+  case "$actual" in
+    "localhost:$expected" | "127.0.0.1:$expected") ;;
+    *) fail "the dev config of the $(env_name "$1") uses $actual, expected localhost:$expected." \
+      "Check db_host and db_port in config-dev.local.yml, also in ~/.config/wsjrdp_scripts" ;;
+  esac
+}
+
+# Hides the error of Python, because it can contain values of the config
+check_production_config() {
+  run_script config-prod.yml "$scripts" python -c \
+    "import wsjrdp2027; wsjrdp2027.WsjRdpContextConfig.from_file()" >/dev/null 2>&1 ||
+    fail "cannot read config-prod.yml, see Quickstart in README.md"
+}
+
+# --- copy ---
+
+# parse_place <argument>, sets kind and place
+parse_place() {
+  local value="${1#*=}"
+  case "$1" in
+    prod) kind=prod place=prod ;;
+    wt= | env= | dir= | file=) fail "$1 needs a value" ;;
+    wt=*) kind=env place="$(find_by_name "$value")" ;;
+    env=*) kind=env place="$(find_by_number "$value")" ;;
+    dir=*) kind=env place="$(find_by_directory "$value")" ;;
+    file=*) kind=file place="$(absolute_path "$value")" ;;
+    *=*) fail "$1: unknown kind, use wt=, env=, dir=, file= or prod" ;;
+    main) fail "main: did you mean wt=main?" ;;
+    . | */*) fail "$1: did you mean dir=$1 or file=$1?" ;;
+    *.*) fail "$1: did you mean file=$1?" ;;
+    *[!0-9]*) fail "$1: did you mean wt=$1?" ;;
+    *) fail "$1: did you mean env=$1?" ;;
+  esac
+}
+
+describe() {
+  local number
+  case "$1" in
+    prod) echo "PRODUCTION" ;;
+    file) echo "file $2" ;;
+    env)
+      number="$(env_number "$2")"
+      echo "$(env_name "$2")${number:+, environment $number}, port $(postgres_port "$2")"
+      ;;
+  esac
+}
+
+# check_source_file <kind> <place>
+check_source_file() {
+  [ "$1" != file ] || [ -f "$2" ] || fail "$2 is not a file"
+}
+
+check_target() {
+  case "$to_kind" in
+    prod) fail "production cannot be the target" ;;
+    file)
+      [ "$from_kind" != file ] || fail "one side must be a database"
+      [[ "$to" = *.dump ]] || fail "the name of the dump file must end with .dump: $to"
+      [ ! -e "$to" ] || fail "$to exists already"
+      [ -d "$(dirname "$to")" ] || fail "$(dirname "$to") is not a directory"
+      ;;
+    env)
+      [ "$from_kind/$from" != "env/$to" ] || fail "both sides are the $(env_name "$to")"
+      ! agent_runs "$to" ||
+        fail "an agent runs in the $(env_name "$to"). Stop it first: its database would be replaced"
+      ;;
+  esac
+}
+
+check_programs() {
+  local program programs="uv"
+  [ -e "$scripts/tools/db_dump_and_restore.py" ] ||
+    fail "$scripts/tools/db_dump_and_restore.py does not exist. Update wsjrdp_scripts"
+  [ -d "$scripts/.venv" ] || fail "$scripts/.venv does not exist. Run bin/wsj-setup"
+  if [ "$from_kind" = env ]; then programs="$programs pg_dump"; fi
+  if [ "$to_kind" = env ]; then programs="$programs psql pg_restore"; fi
+  for program in $programs; do
+    command -v "$program" >/dev/null || fail "$program is not installed, see README.md"
+  done
+  if [ "$from_kind" = env ] || [ "$to_kind" = env ]; then
+    docker info >/dev/null 2>&1 || fail "docker does not run"
+  fi
+}
+
+warn_about_visible_file() {
+  [ "$to_kind" = file ] || return 0
+  case "$(cd "$(dirname "$to")" && pwd -P)/" in
+    "$root"/dumps/*) ;;
+    "$root"/*) echo "WARNING The containers and agents can see this file. They cannot see dumps/" ;;
+  esac
+}
+
+confirm() {
+  local answer=""
+  [ "$to_kind" = env ] && [ $yes = no ] || return 0
+  [ -t 0 ] || fail "run this in a terminal or add --yes"
+  read -r -p "Continue? [y/N] " answer || echo
+  [ "$answer" = y ] || { echo "Nothing was changed"; exit 1; }
+}
+
+new_marker=no
+old_oid=
+
+has_marker() {
+  local answer
+  answer="$(in_seed_volume "$1" "if [ -e $marker ]; then echo yes; else echo no; fi" 2>/dev/null)" ||
+    fail "cannot read the seed volume of the $(env_name "$1")"
+  [ "$answer" = yes ]
+}
+
+# bin/agent does not start if the database is a dump
+mark_target() {
+  if [ "$from_kind" = env ] && ! has_marker "$from"; then return 0; fi
+  if ! has_marker "$to"; then
+    old_oid="$(database_oid "$to")"
+    new_marker=yes
+    in_seed_volume "$to" "date > $marker" 2>/dev/null
+  fi
+}
+
+# After an error, the marker stays if the database was replaced nevertheless
+clean_up() {
+  local dir
+  if [ $new_marker = yes ] && [ "$(database_oid "$to" 2>/dev/null)" = "$old_oid" ]; then
+    in_seed_volume "$to" "rm -f $marker" 2>/dev/null || echo "WARNING $marker is wrong now" >&2
+  fi
+  for dir in ${started_postgres[@]+"${started_postgres[@]}"}; do
+    compose "$dir" stop postgres >/dev/null 2>&1 || :
+  done
+}
+
+copy_database() {
+  local from_config=config-dev.yml from_config_dir="$from/wsjrdp_scripts"
+  if [ "$from_kind" = prod ]; then from_config=config-prod.yml from_config_dir="$scripts"; fi
+
+  if [ "$to_kind" = file ]; then
+    run_script "$from_config" "$from_config_dir" tools/db_dump.py "$to"
+  elif [ "$from_kind" = file ]; then
+    run_script config-dev.yml "$to/wsjrdp_scripts" tools/db_restore.py "$from"
+  else
+    run_script "" "" tools/db_dump_and_restore.py --no-dump-file \
+      --source-config="$from_config" --source-config-dir="$from_config_dir" \
+      --target-config=config-dev.yml --target-config-dir="$to/wsjrdp_scripts"
+  fi
+}
+
+# Rails migrates the database at the start
+restart_app() {
+  local service services=()
+  for service in rails worker; do
+    if is_running "$to" "$service"; then services+=("$service"); fi
+  done
+  [ ${#services[@]} -gt 0 ] || return 0
+  if [ $restart = no ]; then
+    echo "The app was not restarted. Pending migrations were not run"
+    return 0
+  fi
+  echo "Restart the app, it migrates the database"
+  compose "$to" restart "${services[@]}" >/dev/null 2>&1 || fail "the restart of the app failed"
+}
+
+copy() {
+  local kind place args=()
+  dry_run=no yes=no restart=yes
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -n | --dry-run) dry_run=yes ;;
+      -y | --yes) yes=yes ;;
+      --no-restart) restart=no ;;
+      -h | --help) usage; exit ;;
+      -*) fail "unknown option $1, see wsj db --help" ;;
+      *) args+=("$1") ;;
+    esac
+    shift
+  done
+  [ ${#args[@]} = 2 ] || fail "copy needs <from> and <to>, see wsj db --help"
+  parse_place "${args[0]}"
+  from_kind=$kind from="$place"
+  parse_place "${args[1]}"
+  to_kind=$kind to="$place"
+
+  check_source_file "$from_kind" "$from"
+  check_programs
+  check_target
+  if [ "$from_kind" = env ]; then check_config "$from"; fi
+  if [ "$from_kind" = prod ]; then check_production_config; fi
+  if [ "$to_kind" = env ]; then check_config "$to"; fi
+
+  echo "From: $(describe "$from_kind" "$from")"
+  if [ "$to_kind" = env ]; then
+    echo "To:   $(describe env "$to"), will be REPLACED"
+  else
+    echo "To:   $(describe "$to_kind" "$to")"
+  fi
+  warn_about_visible_file
+  if [ $dry_run = yes ]; then
+    echo "Dry run: nothing was changed"
+    return
+  fi
+  confirm
+
+  trap clean_up EXIT
+  trap 'exit 130' INT TERM HUP
+  if [ "$from_kind" = env ]; then
+    start_postgres "$from"
+    [ "$(query "$from" "$database" "select to_regclass('public.people') is not null")" = t ] ||
+      fail "the database of the $(env_name "$from") is empty"
+  fi
+  if [ "$to_kind" = env ]; then
+    start_postgres "$to"
+    mark_target
+  fi
+  copy_database
+  if [ "$to_kind" = env ]; then
+    new_marker=no
+    # Without this marker, Rails seeds the database at the next start
+    in_seed_volume "$to" "date > /seed/done-$database" 2>/dev/null
+    restart_app
+  fi
+  echo "Done"
+}
+
+# Internal, for other scripts: the places that copy accepts
+list_places() {
+  list_environments | sed 's/ or / /' | xargs -n 1
+  echo prod
+}
+
+# Internal, for other scripts: stops if <from> is wrong. Prints the directory if it is an environment
+check_source() {
+  local kind place
+  parse_place "$1"
+  check_source_file "$kind" "$place"
+  if [ "$kind" = env ]; then echo "$place"; fi
+}
+
+command="${1:-}"
+[ $# = 0 ] || shift
+case "$command" in
+  copy) copy "$@" ;;
+  c | console)
+    case "${1:-}" in -h | --help) usage; exit ;; esac
+    cd "$start_dir"
+    exec "$root/bin/hit" db console
+    ;;
+  _places) list_places ;;
+  _check_source) check_source "$@" ;;
+  -h | --help | help) usage ;;
+  "") usage >&2; exit 1 ;;
+  *) fail "unknown command $command, see wsj db --help" ;;
+esac

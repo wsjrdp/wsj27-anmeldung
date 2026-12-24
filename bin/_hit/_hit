@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 HIT_SCRIPT_DIR="$(dirname "$(realpath "${BASH_SOURCE[0]:-$_}")")"
-source "$HIT_SCRIPT_DIR/../_environment"
+source "$HIT_SCRIPT_DIR/../../shell/environment.sh"
 HIT_MAIN_DIR="$(main_checkout "$(cd "$HIT_SCRIPT_DIR/../../" && pwd)")"
 HIT_ROOT_DIR="$(environment_dir "$HIT_MAIN_DIR")"
 HIT_PROJECT="$(basename "$HIT_ROOT_DIR")"

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+#
+# Summary: run a program with the environment for tools on the host
+
+set -euo pipefail
+
+source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../shell/host-env.sh"
+
+case "${1:-}" in
+  "" | -h | --help)
+    cat <<'USAGE'
+Usage: wsj exec <program> [arguments]
+
+Runs the program with Ruby, the gems, Python, the PostgreSQL tools and the
+database of the current environment, also without direnv. Examples:
+
+  wsj exec psql --version
+  wsj wt=foo exec bash -c 'cd hitobito_wsjrdp_2027 && rspec spec/models'
+USAGE
+    [ $# -gt 0 ]
+    exit
+    ;;
+esac
+
+use_host_env
+exec "$@"

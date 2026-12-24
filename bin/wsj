@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+#
+# One command for the scripts of this checkout.
+#
+# wsj <name> runs bin/wsj-<name>, with the environment for tools on the host. To add a command, add this
+# program. wsj help shows its line "# Summary: ...".
+#
+# With wt=<name> or env=<number>, the command runs in the directory of this environment. The commands
+# select the environment by the directory, so they need nothing for this.
+
+set -euo pipefail
+
+bin="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+source "$bin/../shell/host-env.sh"
+root="$(main_checkout "$(dirname "$bin")")"
+source "$bin/../shell/find-environment.sh"
+
+is_command() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9_-]*$ ]] && [ -f "$bin/wsj-$1" ] && [ -x "$bin/wsj-$1" ]
+}
+
+# The names of the programs bin/wsj-<name>
+commands() {
+  local program name
+  for program in "$bin"/wsj-*; do
+    name="${program##*/wsj-}"
+    if is_command "$name"; then echo "$name"; fi
+  done
+}
+
+usage() {
+  local name
+  echo "Usage: wsj [wt=<name> | env=<number>] <command> [arguments]"
+  echo
+  commands | while read -r name; do
+    printf '  %-16s  %s\n' "$name" "$(sed -n 's/^# Summary: //p' "$bin/wsj-$name" | head -n 1)"
+  done
+  cat <<'USAGE'
+  help              show this help
+
+Commands of hit, see hit help:
+
+  up, down, ps      start, stop or show the environment
+  r, rails          console, logs, bash, routes, seed
+  t, test           run the specs
+  a, attach         attach to a container
+
+A command uses the environment of the current directory. To select another one:
+
+  wt=<name>         environment in worktrees/<name>, wt=main is the main one
+  env=<number>      environment with this number, see wsj env
+
+The command then runs in the directory of this environment, also for relative
+paths. Example: wsj wt=foo up
+
+For the options of a command, run for example: wsj setup --help
+USAGE
+}
+
+# select_environment <wt=... or env=...> <command> [arguments], changes the directory
+select_environment() {
+  local dir
+  case "$1" in
+    wt= | env=) fail "$1 needs a value" ;;
+    wt=*) dir="$(find_by_name "${1#*=}")" ;;
+    env=*) dir="$(find_by_number "${1#*=}")" ;;
+    *) fail "$1: unknown selection, use wt=<name> or env=<number>" ;;
+  esac
+  case "${2:-}" in
+    "") fail "$1 needs a command, for example: wsj $1 up" ;;
+    *=*) fail "only one environment can be selected: $1 or $2" ;;
+  esac
+  cd "$dir"
+  # With these variables of the shell, docker compose would use another environment
+  unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES ${!DEV_@}
+}
+
+if [[ "${1:-}" = *=* ]]; then
+  select_environment "$@"
+  shift
+  # A worktree has its own version of the commands
+  other="$PWD/bin"
+  if [ "$PWD" != "$root" ]; then other="$PWD/wsj27-anmeldung/bin"; fi
+  if [ "$other" != "$bin" ] && [ -x "$other/wsj" ]; then exec "$other/wsj" "$@"; fi
+fi
+
+name="${1:-}"
+if is_command "$name"; then
+  shift
+  use_host_env
+  exec "$bin/wsj-$name" "$@"
+fi
+case "$name" in
+  up | down | ps | r | rails | t | test | a | attach) exec "$bin/hit" "$@" ;;
+  -h | --help | help) usage ;;
+  # Internal, for other scripts
+  _commands) commands ;;
+  "") usage >&2; exit 1 ;;
+  *) fail "unknown command $name, see wsj help" ;;
+esac

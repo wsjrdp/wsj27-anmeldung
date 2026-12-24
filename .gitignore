@@ -3,6 +3,7 @@
 .local
 .yarnrc
 /dumps
+/data
 /docker/rails/home/*
 !/docker/rails/home/.*rc
 !/docker/rails/home/.claude/
@@ -17,9 +18,11 @@
 /hitobito_*
 /ose_composition_*
 /worktrees
+/.worktrees-config
 /wsjrdp_scripts
 /.env
 /.envrc.local
+/.host-env.local
 /.venv
 .DS_Store
 

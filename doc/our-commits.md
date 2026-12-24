@@ -1,0 +1,28 @@
+# Our commits
+
+This repository is a fork of [hitobito/development](https://github.com/hitobito/development). These are our
+commits on top of it. The list helps to decide what to keep when we rebase onto a newer upstream.
+
+`git log --oneline origin/main..wsj27` lists them. `main` is an unchanged copy of upstream.
+
+| Commit | Purpose | Drop it when |
+| --- | --- | --- |
+| Upgrade to ruby 3.3 | Cherry-pick from upstream | The new base contains it |
+| Rename the README and AGENTS … | Makes room for our own files | Never |
+| Go back to webpacker … | Undoes upstream `9f5f1f0` and the later `assets:build_for_test` | The core uses jsbundling |
+| Adapt the docker setup … | Versions, local images, specs, lockfiles, user id | Never, but check each part after a core update |
+| Add our own README … | `README.md`, `AGENTS.md` and this file | Never |
+| Add a devcontainer … | `.devcontainer/wsjrdp_2027` for VS Code | Never |
+| Add the Emacs setup … | `doc/emacs`: ruby-lsp for the core and the wagon | Never |
+| Add the command wsj … | `bin/wsj*`, `shell/`, `.bin/`: environments, worktrees, copies of databases, tools on the host. The containers see `wsjrdp_scripts` | Never |
+
+Changes without a comment in the file:
+
+| File | Reason |
+| --- | --- |
+| `.github/workflows/docker-publish.yml` (deleted) | The fork must not publish images |
+| `bin/_hit/_hit`, `bin/agent` | Select the environment by the current directory. `bin/agent` uses the image name of `docker-compose.yml` |
+| `bin/_hit/docker/attach` | The names of the containers depend on the environment |
+| `docker/mailcatcher/Dockerfile` | Part of "Upgrade to ruby 3.3" |
+| `.ruby-version`, `.rbenv-gemsets` | Ruby and the gems of the wagon for tools on the host |
+| `docker/rails/init-local-files.sh` | `app/assets/builds` does not exist with webpacker |
