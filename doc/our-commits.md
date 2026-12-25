@@ -19,6 +19,7 @@ commits on top of it. The list helps to decide what to keep when we rebase onto 
 | Use the wsj scripts of the selected environment … | `bin/wsj*`, `shell/`: a worktree uses its own version, `code=<name>` selects another one | Never |
 | Add Mailpit as an alternative … | `mailpit` in `docker-compose.yml`, `--smtp-server` in `wsj setup` | Upstream uses Mailpit |
 | Make Mailpit the default … | Mailcatcher is the alternative. The full version number of Mailpit gives everybody the same image. `wsj setup` also allows the `.envrc` in `worktrees/<name>/wsj27-anmeldung` | Upstream uses Mailpit. Keep the part for `.envrc` |
+| Let wsj complete itself … | `wsj __complete <shell>` and `COMPLETE=<shell> wsj`, `shell/wsj-complete.sh`: zsh, bash and fish ask `wsj` for the completion | Never |
 
 Changes without a comment in the file:
 

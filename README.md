@@ -158,13 +158,30 @@ wsj code=my-feature wt=main setup   # the same, in the main environment
 
 ### Shell completion
 
-[shell/wsj-completion.sh](shell/wsj-completion.sh) completes the commands, the environments and the options
-of `wsj` with the tab key, in bash and zsh. Add this to `~/.bashrc`, or to `~/.zshrc` after `compinit`, with the
-path of your checkout:
+The tab key completes the commands, the environments, the options and the paths of `wsj`. Your shell asks the
+`wsj` that you call, so the completion always fits its checkout. Without `wsj` in the `PATH`, nothing happens.
+
+zsh, in `~/.zshrc` after `compinit`:
+
+```zsh
+compdef -e 'eval "$($~words[1] __complete zsh -- "${(@)words[1,CURRENT]}" 2>/dev/null)"' wsj
+```
+
+bash, in `~/.bashrc`:
 
 ```bash
-source ~/projects/wsj27-anmeldung/shell/wsj-completion.sh
+_wsj() { eval "$("${1/#\~/$HOME}" __complete bash -- "${COMP_LINE:0:COMP_POINT}" 2>/dev/null)"; }
+complete -o nospace -F _wsj wsj
 ```
+
+fish, in `~/.config/fish/completions/wsj.fish`:
+
+```fish
+complete -c wsj -f -a '(eval (commandline -opc)[1] __complete fish -- (commandline -opc | string escape) (commandline -ct | string escape) 2>/dev/null | source)'
+```
+
+`wsj __complete <shell>` or `COMPLETE=<shell> wsj` shows these lines. In bash, install the package
+`bash-completion` too, so that `wsj exec <program>` completes the arguments of the program.
 
 ### Add a command
 
