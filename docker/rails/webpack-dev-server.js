@@ -21,6 +21,10 @@ const reloadIfAssetsChanged = (app, server, compiler) => {
   })
 }
 
+const erbLoader = config.module.rules.flatMap(rule => rule.use || []).find(({ loader }) => loader === 'rails-erb-loader')
+// Without the gems, which only Rails needs
+erbLoader.options.runner = `env -u RUBYOPT ruby --disable-gems ${__dirname}/render_erb.rb`
+
 if (lastManifest) removeOldAssets()
 config.devServer.writeToDisk = true
 config.devServer.after = reloadIfAssetsChanged

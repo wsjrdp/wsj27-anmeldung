@@ -59,6 +59,8 @@ initialize() {
         done
     fi
 
+    until pg_isready -q -h "$RAILS_DB_HOST" -p "$RAILS_DB_PORT" -U "$RAILS_DB_USERNAME"; do sleep 0.1; done
+
     if [ -z "$SKIP_RAILS_MIGRATIONS" ] && ! migrations_pending; then
         echo "↪️  Skipping migrations because none is pending"
     elif [ -z "$SKIP_RAILS_MIGRATIONS" ]; then
