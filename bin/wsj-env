@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Summary: list the environments with their address and state
+# Summary: show the environment with its address and state, or all with -a
 
 set -euo pipefail
 
@@ -11,10 +11,9 @@ root="$(main_checkout "$root")"
 
 usage() {
   cat <<'EOF'
-Usage: wsj env
+Usage: wsj env [-a] [-v]
 
-List the main environment and those of the worktrees. * is the environment of
-the current directory. The state is the one of the app:
+Show the environment of the current directory. The state is the one of the app:
 
   running     the app answers
   starting    the app starts, the first time this takes some minutes
@@ -22,6 +21,10 @@ the current directory. The state is the one of the app:
   no app      only other containers run, for example postgres
   stopped     nothing runs
   unknown     docker does not run
+
+  -a, --all       show the main environment and those of all worktrees. * is the
+                  one of the current directory
+  -v, --verbose   also show the web pages of the running services
 EOF
 }
 
@@ -40,49 +43,89 @@ state() {
   fi
   project="$(project_name "$1")"
   services="$(sed -n "s/^$project|//p" <<<"$containers")"
-  case "$services" in
-    "") echo stopped ;;
-    *"rails|"*"(health: starting)"*) echo starting ;;
-    *"rails|"*"(unhealthy)"*) echo unhealthy ;;
-    *"rails|"*) echo running ;;
-    *) echo "no app" ;;
+  case "$(grep '^rails|' <<<"$services")" in
+    *"(health: starting)"*) echo starting ;;
+    *"(unhealthy)"*) echo unhealthy ;;
+    "rails|"*) echo running ;;
+    *) if [ -n "$services" ]; then echo "no app"; else echo stopped; fi ;;
   esac
 }
 
-# link <url>, padded for the column. In a terminal, it is a link (OSC 8)
-link() {
-  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then
-    printf '\033]8;;%s\033\\%s\033]8;;\033\\%*s' "$1" "$1" $((url_width - ${#1})) ""
-  else
-    printf "%-${url_width}s" "$1"
-  fi
+# print_table, reads rows <mark>|<name>|<number>|<url>|<text>. In a terminal, the URLs are links (OSC 8)
+print_table() {
+  local links=no
+  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then links=yes; fi
+  awk -F'|' -v links=$links '
+    function pad(text, width) { return sprintf("%-" width "s", text) }
+    function link(url) { return "\033]8;;" url "\033\\" url "\033]8;;\033\\" }
+    { row[NR] = $0; for (i = 1; i <= NF; i++) if (length($i) > width[i]) width[i] = length($i) }
+    END {
+      for (n = 1; n <= NR; n++) {
+        split(row[n], cell, "|")
+        url = cell[4]
+        gap = cell[5] == "" ? "" : pad("", width[4] - length(url) + 2)
+        if (links == "yes" && url ~ /^http/) url = link(url)
+        print pad(cell[1], 1) " " pad(cell[2], width[2]) "  " pad(cell[3], width[3]) "  " url gap cell[5]
+      }
+    }'
 }
 
-case "${1:-}" in
-  "") ;;
-  -h | --help) usage; exit ;;
-  *) echo "ERROR unknown argument $1, see wsj env --help" >&2; exit 1 ;;
-esac
+# <service>|<port in the container>|<name>|<path>|<hint>
+web_pages() {
+  cat <<'EOF'
+rails|3000|App||
+webpack|3035|Webpack|/webpack-dev-server|
+mailpit|1080|Mailpit||all sent mails
+mailcatcher|1080|Mailcatcher||all sent mails
+EOF
+}
+
+# published_port <project> <service> <port in the container>, empty if the service does not run
+published_port() {
+  sed -n "s/^$1|$2|.*127\.0\.0\.1:\([0-9]*\)->$3\/tcp.*/\1/p" <<<"$containers" | head -n 1
+}
+
+# web_page_rows <directory of the environment> <host>
+web_page_rows() {
+  local project service port name path hint published
+  project="$(project_name "$1")"
+  while IFS='|' read -r service port name path hint; do
+    published="$(published_port "$project" "$service" "$port")"
+    [ -n "$published" ] || continue
+    echo "|  $name||http://$2:$published$path|$hint"
+  done < <(web_pages)
+}
+
+all=no verbose=no
+for argument in "$@"; do
+  case "$argument" in
+    -a | --all) all=yes ;;
+    -v | --verbose) verbose=yes ;;
+    -av | -va) all=yes verbose=yes ;;
+    -h | --help) usage; exit ;;
+    *) echo "ERROR unknown argument $argument, see wsj env --help" >&2; exit 1 ;;
+  esac
+done
 
 docker_runs=yes
-# Of the other services, only the name matters
 containers="$(docker ps --filter label=com.docker.compose.project --format \
-  '{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Status}}' 2>/dev/null |
-  sed '/|rails|/!s/|[^|]*$//')" || docker_runs=no
+  '{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Status}}|{{.Ports}}' 2>/dev/null)" || docker_runs=no
 
 current=
 case "$here/" in "$root"/*) current="$(environment_dir "$root")" ;; esac
 
-url_width=24
-row='%-1s %-20s %-7s '
-printf "$row%-${url_width}s %s\n" "" NAME NUMBER URL STATE
-while read -r dir; do
-  name="${dir##*/}" host=127.0.0.1 mark=
-  if [ "$dir" = "$root" ]; then name=main host=localhost; fi
-  if [ "$dir" = "$current" ]; then mark="*"; fi
-  number="$(env_number "$dir")"
-  port="$(env_value "$dir" DEV_RAILS_PORT)"
-  printf "$row" "$mark" "$name" "${number:--}"
-  link "http://$host:${port:-3000}"
-  echo " $(state "$dir")"
-done < <(env_dirs "$root")
+environment_rows() {
+  local dir name host mark number port
+  echo "|NAME|NUMBER|URL|STATE"
+  while read -r dir; do
+    name="${dir##*/}" host=127.0.0.1 mark=
+    if [ "$dir" = "$root" ]; then name=main host=localhost; fi
+    if [ "$dir" = "$current" ]; then mark="*"; fi
+    number="$(env_number "$dir")"
+    port="$(env_value "$dir" DEV_RAILS_PORT)"
+    echo "$mark|$name|${number:--}|http://$host:${port:-3000}|$(state "$dir")"
+    if [ $verbose = yes ]; then web_page_rows "$dir" "$host"; fi
+  done < <(if [ $all = yes ]; then env_dirs "$root"; else environment_dir "$root"; fi)
+}
+
+environment_rows | print_table

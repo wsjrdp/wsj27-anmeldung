@@ -137,7 +137,7 @@ update only some of the tools, add for example `--tool=jq` or `--tool=jq,yq`.
 | Command | Effect |
 | --- | --- |
 | `wsj up`, `wsj down` | Start or stop the app |
-| `wsj env` | List the environments with their addresses, and which of them run |
+| `wsj env` | Show the address and the state of the environment. `-v` also shows its web pages, `-a` shows all environments |
 | `wsj ps` | Show the containers |
 | `wsj rails logs` | Follow the log of the app |
 | `wsj rails console` | Open the Rails console |

@@ -25,6 +25,7 @@ commits on top of it. The list helps to decide what to keep when we rebase onto 
 | Let wsj test install missing gems … | `bin/_hit/test/env`: installs missing gems and stops at the first error. The spec commands use `bundle exec` | Never |
 | Start the app and webpack faster … | `docker/rails/render_erb.rb`: webpack renders its ERB files with one Rails process instead of five, and starts after Rails. The entrypoint of Rails waits for the database. `restart` of `redis` in `docker-compose.yml`, as for the other services | Our core stops using webpacker, only the part for webpack. Upstream has the `restart` of `redis` |
 | Install jq and yq … | `wsj setup` runs `bin/wsj-install-tools`. It installs the tools of `shell/tools.txt` to `.bin`. `bin/wsj-update-tools-versions` looks for new versions | Never |
+| Show the web pages of an environment … | `wsj env`: `-v` shows the web pages, `-a` all environments | Never |
 
 Changes without a comment in the file:
 

@@ -51,7 +51,7 @@ Commands of hit, see hit help:
 A command uses the environment of the current directory. To select another one:
 
   wt=<name>              environment in worktrees/<name>, wt=main is the main one
-  env=<number>           environment with this number, see wsj env
+  env=<number>           environment with this number, see wsj env -a
 
 The command then runs in the directory of this environment, also for relative
 paths. Example: wsj wt=foo up
