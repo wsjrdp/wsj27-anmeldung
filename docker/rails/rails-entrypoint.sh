@@ -12,6 +12,15 @@ checkout_root() {
     esac
 }
 
+# Compares the files with the database, because a start of Rails takes some seconds
+migrations_pending() {
+    local done
+    done="$(PGPASSWORD="$RAILS_DB_PASSWORD" psql -h "$RAILS_DB_HOST" -p "$RAILS_DB_PORT" -U "$RAILS_DB_USERNAME" \
+        -d "$RAILS_DB_NAME" -Atc 'SELECT version FROM schema_migrations' 2>/dev/null)" || return 0
+    comm -23 <(cat <(ls db/migrate) <(ls ../hitobito_*/db/migrate) | sed -n 's/^\([0-9]\{14\}\)_.*\.rb$/\1/p' | sort) \
+        <(sort <<< "$done") | grep -q .
+}
+
 initialize() {
     local root
     root="$(checkout_root)"
@@ -50,7 +59,9 @@ initialize() {
         done
     fi
 
-    if [ -z "$SKIP_RAILS_MIGRATIONS" ]; then
+    if [ -z "$SKIP_RAILS_MIGRATIONS" ] && ! migrations_pending; then
+        echo "↪️  Skipping migrations because none is pending"
+    elif [ -z "$SKIP_RAILS_MIGRATIONS" ]; then
         echo "⚙️  Performing migrations"
         bundle exec rails db:migrate wagon:migrate
         echo "✅ Migrations done"

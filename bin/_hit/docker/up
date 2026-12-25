@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
 
-# Always build images locally, so no pull step like upstream
-docker compose --project-directory "$HIT_ROOT_DIR" up -d --build
+set -e
+
+# Always build images locally, so no pull step like upstream. Not with up --build: it builds the image of rails
+# once for each service, always with another id, and then replaces the containers
+docker compose --project-directory "$HIT_ROOT_DIR" build rails mailcatcher
+docker compose --project-directory "$HIT_ROOT_DIR" up -d

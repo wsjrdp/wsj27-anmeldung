@@ -25,3 +25,5 @@ EDITOR=vi
 CLAUDE_CONFIG_DIR=/home/developer/.claude
 DISABLE_AUTOUPDATER=1 # to update claude, rebuild the image
 DISABLE_SPRING=true
+# On the volume with the gems, because it is faster than the mounted checkout
+BOOTSNAP_CACHE_DIR=/opt/bundle/bootsnap-cache
