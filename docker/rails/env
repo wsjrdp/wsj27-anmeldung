@@ -13,6 +13,8 @@ RAILS_HOST_NAME=localhost:${DEV_RAILS_PORT:-3000}
 RAILS_MAIL_DOMAIN=localhost
 RAILS_MAIL_DELIVERY_METHOD=smtp
 RAILS_MAIL_DELIVERY_CONFIG=address: mailcatcher, port: 1025
+# The CA of the setup is in the second directory
+SSL_CERT_DIR=/etc/ssl/certs:/usr/src/app/docker/certs
 # Our core does not know ANNOTATERB_SKIP_ON_DB_TASKS
 DISABLE_ANNOTATE=true
 # Not every host has /etc/timezone, so do not mount it like upstream

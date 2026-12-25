@@ -1,6 +1,9 @@
 # The images wsj27-anmeldung/* exist only locally, upstream uses ghcr.io
 # To change a port on the host, set DEV_*_PORT in .env
 # DEV_CHECKOUT is worktrees/<name> in the environment of a worktree
+include:
+  - docker-compose.services.yml
+
 services:
   rails: &rails
     build:
@@ -171,7 +174,11 @@ services:
       MP_SMTP_MAX_RECIPIENTS: 10000
       MP_MAX_MESSAGES: 0
       MP_DISABLE_VERSION_CHECK: 1
+      # STARTTLS
+      MP_SMTP_TLS_CERT: ${DEV_TLS:+/certs/server.pem}
+      MP_SMTP_TLS_KEY: ${DEV_TLS:+/certs/server.key}
     volumes:
+      - ./docker/certs:/certs:ro
       - ./docker/menu:/menu:ro
       - *components
     ports:

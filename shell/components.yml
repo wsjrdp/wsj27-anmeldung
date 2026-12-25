@@ -15,6 +15,7 @@
 #       path:      the rest of the URL
 #       login:     user and password for development
 #       hint:      a short explanation
+#       opened_path: the start of the path when the page is open, only if another page has the same port
 
 app:
   selection: always
@@ -51,3 +52,43 @@ mailcatcher:
       port_env: DEV_MAILCATCHER_PORT
       path: /
       hint: all sent mails
+
+keycloak:
+  selection: optional
+  pages:
+    - name: Keycloak realm WSJ_development
+      port_env: DEV_KEYCLOAK_PORT
+      path: /admin/master/console/#/WSJ_development
+      opened_path: /admin/master/console/#/WSJ_development
+      login: { user: admin, password: admin }
+    - name: Keycloak admin
+      port_env: DEV_KEYCLOAK_PORT
+      path: /admin/master/console/#/master
+      opened_path: /admin/master/console/#/master
+      login: { user: admin, password: admin }
+
+dovecot:
+  selection: optional
+  pages:
+    - name: Alps
+      port_env: DEV_ALPS_PORT
+      path: /?mailbox=dev@wsj.test
+      hint: simple webmail
+
+mailcow:
+  selection: optional
+  pages:
+    - name: Mailcow admin
+      port_env: DEV_MAILCOW_PORT
+      path: /open-admin.php
+      opened_path: /admin
+      login: { user: admin, password: moohoo }
+
+sogo:
+  selection: optional
+  pages:
+    - name: SOGo
+      port_env: DEV_MAILCOW_PORT
+      path: /?mailbox=dev@wsj.test
+      opened_path: /SOGo/
+      hint: webmail and calendar
