@@ -38,8 +38,7 @@ copy replaces the database <to> with a copy of <from>. Both are one of:
 Options of copy:
   -n, --dry-run  only show what would be copied
   -y, --yes      do not ask before a database is replaced
-  --no-restart   do not restart the app of <to>. At the start, Rails migrates
-                 the database
+  --no-restart   do not restart the app of <to> if it runs
   -h, --help     show this help
 
 Examples:
@@ -267,6 +266,9 @@ clean_up() {
   if [ $new_marker = yes ] && [ "$(database_oid "$to" 2>/dev/null)" = "$old_oid" ]; then
     in_seed_volume "$to" "rm -f $marker" 2>/dev/null || echo "WARNING $marker is wrong now" >&2
   fi
+  if [ $worker_stopped = yes ]; then
+    echo "WARNING The worker of the $(env_name "$to") is stopped. Start it with wsj up" >&2
+  fi
   for dir in ${started_postgres[@]+"${started_postgres[@]}"}; do
     compose "$dir" stop postgres >/dev/null 2>&1 || :
   done
@@ -287,19 +289,46 @@ copy_database() {
   fi
 }
 
-# Rails migrates the database at the start
+worker_stopped=no
+
+# The copy ends the connections of the app, and the tables can be different
 restart_app() {
-  local service services=()
-  for service in rails worker; do
-    if is_running "$to" "$service"; then services+=("$service"); fi
-  done
-  [ ${#services[@]} -gt 0 ] || return 0
+  local rails=no
   if [ $restart = no ]; then
-    echo "The app was not restarted. Pending migrations were not run"
+    echo "The app was not restarted. If it runs, pages can fail until you restart it"
     return 0
   fi
-  echo "Restart the app, it migrates the database"
-  compose "$to" restart "${services[@]}" >/dev/null 2>&1 || fail "the restart of the app failed"
+  if is_running "$to" rails; then rails=yes; fi
+
+  # The worker must not run while Rails migrates
+  if is_running "$to" worker; then
+    worker_stopped=yes
+    compose "$to" stop worker >/dev/null 2>&1 || fail "the worker does not stop"
+  fi
+  if [ $rails = yes ]; then
+    echo "Restart the app"
+    compose "$to" restart rails >/dev/null 2>&1 && wait_for_rails ||
+      fail "Rails does not start. See docker compose logs rails"
+  fi
+  if [ $worker_stopped = yes ]; then
+    compose "$to" start worker >/dev/null 2>&1 || fail "the worker does not start"
+    worker_stopped=no
+  fi
+}
+
+# A container that fails starts again and again, so its health never becomes unhealthy
+wait_for_rails() {
+  local container state restarts
+  container="$(compose "$to" ps -q rails)"
+  restarts="$(docker inspect --format '{{.RestartCount}}' "$container")"
+  while :; do
+    state="$(docker inspect --format '{{.State.Health.Status}} {{.RestartCount}}' "$container")" || return 1
+    case "$state" in
+      "healthy "*) return 0 ;;
+      "starting $restarts") sleep 0.5 ;;
+      *) return 1 ;;
+    esac
+  done
 }
 
 copy() {

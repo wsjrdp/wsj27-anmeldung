@@ -20,6 +20,7 @@ services:
         condition: service_healthy
       webpack:
         condition: service_started
+    command: [ 'rails', 'server', '-b', '0.0.0.0', '-c', '/usr/src/app/docker/rails/config.ru' ]
     env_file: docker/rails/env
     environment:
       WEBPACKER_DEV_SERVER_HOST: webpack
@@ -48,6 +49,7 @@ services:
       interval: 500s
       timeout: 5s
       start_period: 30m
+      start_interval: 1s
 
   rails_test:
     <<: *rails
@@ -107,9 +109,10 @@ services:
 
   worker:
     <<: *rails
-    command: [ 'rails', 'jobs:work' ]
+    command: [ 'ruby', '/usr/src/app/docker/rails/worker.rb' ]
     ports: []
     environment:
+      WEBPACKER_DEV_SERVER_HOST: webpack
       SKIP_RAILS_MIGRATIONS: 1
       SKIP_SEEDS: 1
       SKIP_BUNDLE_INSTALL: 1
@@ -179,9 +182,12 @@ services:
       - postgres:/var/lib/postgresql/data
     healthcheck:
       # Password is autodetected from env vars…
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      # On a new volume, a temporary server without TCP runs the init scripts first. -h ignores it
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 5s
+      start_period: 30s
+      start_interval: 500ms
 
   # Our core uses webpacker. Upstream has assets_js and assets_css instead.
   webpack:
@@ -199,7 +205,9 @@ services:
       SKIP_BUNDLE_INSTALL: 1
       BUNDLE_GEMFILE: Gemfile.local
     user: "${RAILS_UID:-1000}"
-    command: bin/webpack-dev-server
+    command: node_modules/.bin/webpack-dev-server --config /usr/src/app/docker/rails/webpack-dev-server.js
+    # Rails gets the CPU first
+    cpu_shares: 64
     ports:
       - "127.0.0.1:${DEV_WEBPACK_PORT:-3035}:3035"
     volumes:

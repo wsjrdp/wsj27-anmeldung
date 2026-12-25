@@ -20,6 +20,7 @@ commits on top of it. The list helps to decide what to keep when we rebase onto 
 | Add Mailpit as an alternative … | `mailpit` in `docker-compose.yml`, `--smtp-server` in `wsj setup` | Upstream uses Mailpit |
 | Make Mailpit the default … | Mailcatcher is the alternative. The full version number of Mailpit gives everybody the same image. `wsj setup` also allows the `.envrc` in `worktrees/<name>/wsj27-anmeldung` | Upstream uses Mailpit. Keep the part for `.envrc` |
 | Let wsj complete itself … | `wsj __complete <shell>` and `COMPLETE=<shell> wsj`, `shell/wsj-complete.sh`: zsh, bash and fish ask `wsj` for the completion | Never |
+| Start the environment faster … | `bin/_hit/docker/up`, the entrypoints and the health checks: `wsj up` replaces only what changed and does not wait longer than necessary. `docker/rails/webpack-dev-server.js`, `config.ru`, `webpack_service.rb`: Rails serves the last assets from the disk while webpack starts, and never compiles them itself in development. `config.ru` also releases the database connection of the start, so that the first code reload does not wait 10 s. `worker.rb` ends at once. The bootsnap cache is on a volume. The health check of postgres uses TCP, because it runs often enough to see the temporary server of the init scripts `wsj db copy` keeps the worker stopped until Rails has migrated | Drop the part for the assets when the core uses jsbundling. Upstream pulls its images, so it does not need the part in `up` |
 
 Changes without a comment in the file:
 

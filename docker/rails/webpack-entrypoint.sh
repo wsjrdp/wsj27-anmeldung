@@ -15,7 +15,7 @@ while ! bundle check >/dev/null 2>&1; do
 done
 
 echo "Running yarn install"
-bundle exec rails webpacker:yarn_install
+yarn install --no-progress --frozen-lockfile
 
 echo "➡️ Handing control over to '$*''"
 

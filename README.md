@@ -62,7 +62,7 @@ All further examples use the command `wsj`, see [The command wsj](#the-command-w
 
 | Tool | Needed for |
 | --- | --- |
-| git, Docker with the compose plugin | The app |
+| git, Docker Engine 25 or newer with the compose plugin | The app |
 | [uv](https://docs.astral.sh/uv/) 0.13.17 or newer | Copies of databases, `wsjrdp_scripts` |
 | PostgreSQL tools 16 (`psql`, `pg_dump`, `pg_restore`) | Copies of databases |
 | [direnv](https://direnv.net) | Optional, see [The command wsj](#the-command-wsj) |
@@ -128,6 +128,17 @@ described for Linux.
 | `wsj worktree` | Create, list or delete a [separate environment for a feature](#separate-environment-for-a-feature) |
 | `wsj agent` | Start an AI agent in its container |
 | `wsj setup` | Compare the checkouts with the expected versions, turn [overrides](#local-dev-overrides) on or off |
+
+After `wsj up`, the pages use the CSS and JavaScript of the last run until webpack is ready, about 10 s later. If
+these files changed, the browser then reloads the page. On the very first start, the pages show an error until
+webpack is ready. If a change of the CSS or JavaScript does not appear, look for an error in
+`docker compose logs webpack`.
+
+`wsj down` stops a running background job. The job runs again after the next `wsj up`, a recurring job only at its
+next regular time.
+
+If you change the searchable attributes of a model without a migration, or copy a database from a branch with other
+ones, run `docker compose exec rails bundle exec rails search_column:build`.
 
 For a full update of the images, run:
 
@@ -211,8 +222,9 @@ wsj db copy file=dumps/my-feature.dump dir=.
 It shows both sides and asks before it replaces a database. `--dry-run` only shows them. After an
 error, the old database stays as it was.
 
-If the app of `<to>` runs, it is restarted, and Rails runs the missing migrations. To prevent this,
-add `--no-restart`. `wsj agent` does not start with a database from production or from a dump file.
+If the app of `<to>` runs, it is restarted: the worker stops, Rails runs the missing migrations, then the worker
+starts. To prevent this, add `--no-restart`.
+`wsj agent` does not start with a database from production or from a dump file.
 
 `wsj setup --db-from=<from>` does the same for the environment that it sets up, for example `--db-from=prod`
 or `--db-from=file=dumps/my-feature.dump`.

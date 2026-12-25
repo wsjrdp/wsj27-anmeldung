@@ -707,7 +707,10 @@ copy_gems() {
       --volume "$bundle:/source:ro" --volume "${own_project}_hitobito_bundle:/opt/bundle" \
       --entrypoint bash "$IMAGE_PREFIX/rails:$own_project" -c '
         if [ -e /source/.copying ]; then echo "The gems are incomplete, run wsj setup there first"; exit 1; fi
-        touch /opt/bundle/.copying && cp -a /source/. /opt/bundle/ && rm /opt/bundle/.copying'
+        touch /opt/bundle/.copying && chown --reference=/source /opt/bundle &&
+          # The other environment can change its cache during the copy
+          find /source -mindepth 1 -maxdepth 1 ! -name bootsnap-cache -exec cp -a -t /opt/bundle {} + &&
+          rm /opt/bundle/.copying'
   fi
   echo GEMS=copied >>"$config"
 }
