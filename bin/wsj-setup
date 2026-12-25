@@ -32,8 +32,8 @@ usage() {
   cat <<EOF
 Usage: wsj setup [options]
 
-Clones the core, the wagon and the scripts, activates the local dev overrides
-and builds the docker images. You can run it again at any time.
+Clones the core, the wagon and the scripts, installs the tools jq and yq to .bin,
+activates the local dev overrides and builds the docker images. You can run it again at any time.
 
   --worktree <name>
               create git worktrees of all repositories in worktrees/<name>, on
@@ -67,6 +67,8 @@ and builds the docker images. You can run it again at any time.
               wt=<name>, env=<number>, dir=<path> or file=<path>, like in
               wsj db copy. Asks before it replaces a database with data. With
               "none", a new worktree gets the seed data
+  --no-install-tools
+              do not install jq and yq to .bin
   --pull      get newer base images before the build
   --no-cache  build all steps again, for example to get newer packages
   --no-build  do not use docker
@@ -944,6 +946,18 @@ allow_committed_envrc() {
   fi
 }
 
+# install_tools <checkout of this repository>
+install_tools() {
+  # The branch of a worktree can be older
+  [ -x "$1/bin/wsj-install-tools" ] || return 0
+  if [ "$install_tools" = no ]; then
+    report SKIP "the tools of shell/tools.txt. To install them, run: wsj install-tools"
+    return 0
+  fi
+  "$1/bin/wsj-install-tools" ||
+    report WARN "not all tools are installed. To try it again, run: wsj install-tools"
+}
+
 # port <variable>, from .env or the default in docker-compose.yml
 port() {
   value=$(env_value "$1")
@@ -1180,6 +1194,7 @@ set_up_worktree() {
   allow_committed_envrc .
   write_envrc
   allow_committed_envrc "$directory/wsj27-anmeldung"
+  install_tools "$directory/wsj27-anmeldung"
   # 127.0.0.1, because the cookies of localhost belong to the main environment
   warn_about_production_config "$directory/$SCRIPTS"
   write_scripts_config "$directory/$SCRIPTS" 127.0.0.1
@@ -1409,7 +1424,7 @@ request_offset() {
 # The programs of this checkout. In worktrees/<name>/wsj27-anmeldung, it is not the main one
 bin=$(CDPATH='' cd "$(dirname "$0")" && /bin/pwd -P)
 
-pull=no cache=yes build=yes start=no requested_offset= worktree= selected=no
+pull=no cache=yes build=yes start=no install_tools=yes requested_offset= worktree= selected=no
 login_person= impersonate_delay= smtp_server= requested_from= db_from= seed_data=no
 env_file=.env docker_files=.
 while [ $# -gt 0 ]; do
@@ -1484,6 +1499,7 @@ while [ $# -gt 0 ]; do
     --pull) pull=yes ;;
     --no-cache) cache=no ;;
     --no-build) build=no ;;
+    --no-install-tools) install_tools=no ;;
     --start) start=yes ;;
     -h | --help)
       usage
@@ -1557,6 +1573,7 @@ set_env "RAILS_UID=$(id -u)"
 set_ports
 set_smtp_server
 allow_committed_envrc .
+install_tools .
 
 if [ -e hitobito/.git ]; then
   compare_branch "$CORE_COMITISH" hitobito

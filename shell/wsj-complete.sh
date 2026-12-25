@@ -58,6 +58,7 @@ options_of() {
     -e 's/^ +(-[a-z], )?(--[a-z-]+)( <[^>]*>)?$/\2/p'
 }
 
+tool_names() { sed -n '/^#/!s/|.*//p' "$bin/../shell/tools.txt" | sort -u; }
 smtp_servers() { printf '%s\n' --smtp-server=mailpit --smtp-server=mailcatcher; }
 
 worktree_candidates() {
@@ -99,6 +100,7 @@ candidates() {
     "") selections; all_commands ;;
     db | worktree) "$1_candidates" "${@:2}" ;;
     rails) printf '%s\n' attach bash console logs routes seed ;;
+    update-tools-versions) options_of update-tools-versions; tool_names | sed 's/^/--tool=/' ;;
     setup) options_of setup; smtp_servers ;;
     shell) for name in bash zsh fish ksh; do if command -v "$name" >/dev/null; then echo "$name"; fi; done ;;
   esac

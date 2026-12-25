@@ -56,6 +56,9 @@ warning, and `wsj agent` asks before it starts.
 Without an SSH key at GitHub, clone `https://github.com/wsjrdp/wsj27-anmeldung.git`. `bin/wsj-setup` then
 clones the other repositories over HTTPS too.
 
+`bin/wsj-setup` also installs the [tools](#tools-in-bin) `jq` and `yq` to `.bin` in this checkout. To skip this, add
+`--no-install-tools`.
+
 All further examples use the command `wsj`, see [The command wsj](#the-command-wsj).
 
 ## Prerequisites
@@ -107,10 +110,27 @@ described for Linux.
 - **With a shell for this project.** `bin/wsj shell` opens your shell with the same environment. To leave
   it, run `exit`.
 - **With an entry in the `PATH`.** Add the directory `.bin` of this checkout to the `PATH` in the start file of
-  your shell. It contains only `wsj` and `hit`, the command of upstream.
+  your shell. It contains `wsj`, `hit`, the command of upstream, and the [tools](#tools-in-bin) `jq` and `yq`.
 - **Without any of them.** Write `bin/wsj` instead of `wsj`, in the main checkout.
 
 `wsj help` shows all commands, and for example `wsj setup --help` the options of one command.
+
+### Tools in .bin
+
+`wsj setup` downloads fixed versions of `jq` and `yq` to `.bin`, for Linux (x86-64 and arm64) and macOS (arm64). In the
+environment of `wsj`, they take precedence over versions that you installed yourself. `wsj setup --no-install-tools` skips
+the installation.
+
+`shell/tools.txt` contains the path, the URL and the SHA-256 checksum of each program. For a new tool, also add its path to
+`.gitignore`. To get newer versions, run:
+
+```bash
+wsj update-tools-versions    # changes shell/tools.txt
+wsj install-tools
+```
+
+The first command only uses versions that are at least 7 days old. For another age, add `--min-age-in-days=<number>`. To
+update only some of the tools, add for example `--tool=jq` or `--tool=jq,yq`.
 
 ### Daily work
 
@@ -126,8 +146,10 @@ described for Linux.
 | `wsj db console` | Open `psql` in the database |
 | `wsj db copy` | [Copy a database](#copy-databases-also-from-production) |
 | `wsj worktree` | Create, list or delete a [separate environment for a feature](#separate-environment-for-a-feature) |
+| `wsj install-tools` | Install the [tools in `.bin`](#tools-in-bin) again if one is missing or has the wrong version |
+| `wsj update-tools-versions` | Write newer versions of these tools to `shell/tools.txt` |
 | `wsj agent` | Start an AI agent in its container |
-| `wsj setup` | Compare the checkouts with the expected versions, turn [overrides](#local-dev-overrides) on or off |
+| `wsj setup` | Compare the checkouts with the expected versions, install the [tools in `.bin`](#tools-in-bin), turn [overrides](#local-dev-overrides) on or off |
 
 After `wsj up`, the pages use the CSS and JavaScript of the last run until webpack is ready, about 10 s later. If
 these files changed, the browser then reloads the page. On the very first start, the pages show an error until

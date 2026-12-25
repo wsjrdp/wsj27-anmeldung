@@ -1,0 +1,103 @@
+#!/bin/sh
+#
+# Summary: install the tools of shell/tools.txt
+#
+# POSIX sh only, because wsj setup runs it before other tools are installed.
+
+set -eu
+
+usage() {
+  cat <<EOF
+Usage: wsj install-tools
+
+Installs the tools of shell/tools.txt in this checkout, for example jq to .bin.
+A tool stays as it is if its checksum is correct. wsj setup does the same.
+EOF
+}
+
+red='' green='' yellow='' blue='' reset=''
+if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
+  escape=$(printf '\033')
+  red="${escape}[31m" green="${escape}[32m" yellow="${escape}[33m" blue="${escape}[34m" reset="${escape}[0m"
+fi
+
+# report <color> <word> <message>
+report() { printf '%s%-5s%s %s\n' "$1" "$2" "$reset" "$3"; }
+
+fail() {
+  echo "${red}ERROR${reset} $*" >&2
+  exit 1
+}
+
+# The platform of this computer, as in the list of the tools
+platform() {
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) echo linux-amd64 ;;
+    Linux-aarch64 | Linux-arm64) echo linux-arm64 ;;
+    Darwin-arm64) echo macos-arm64 ;;
+  esac
+}
+
+# macOS has shasum, Linux has sha256sum
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum <"$1"; else shasum -a 256 <"$1"; fi | cut -d ' ' -f 1
+}
+
+has_checksum() { [ -f "$1" ] && [ "$(sha256_of "$1")" = "$2" ]; }
+
+# download <url> <file>
+download() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL -o "$2" "$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "$2" "$1"
+  else
+    fail "curl or wget is needed to download $1"
+  fi
+}
+
+# install_tool <path in the checkout> <unpack> <checksum> <url>
+install_tool() {
+  target=$checkout/$1
+  shown_target=${target#"$main_checkout"/}
+  source=$main_checkout/$1
+  if [ -x "$target" ] && has_checksum "$target" "$3"; then
+    report "$green" OK "$shown_target"
+    return 0
+  fi
+  [ "$2" = bin ] || fail "$tools: unknown unpack value $2 for $1"
+  mkdir -p "$(dirname "$target")"
+  new_file=$target.$$
+  if [ "$source" != "$target" ] && has_checksum "$source" "$3"; then
+    cp "$source" "$new_file"
+  else
+    source=$4
+    download "$4" "$new_file" || fail "the download of $4 failed"
+    has_checksum "$new_file" "$3" || fail "$4 has the checksum $(sha256_of "$new_file"), expected $3"
+  fi
+  chmod 755 "$new_file"
+  mv -f "$new_file" "$target"
+  report "$blue" ADD "$shown_target from $source"
+}
+
+case "${1:-}" in
+  "") ;;
+  -h | --help) usage; exit ;;
+  *) fail "unknown argument $1, see wsj install-tools --help" ;;
+esac
+
+checkout=$(CDPATH='' cd "$(dirname "$0")/.." && /bin/pwd -P)
+main_checkout=${checkout%/worktrees/*/wsj27-anmeldung}
+tools=$checkout/shell/tools.txt
+platform=$(platform)
+if [ -z "$platform" ]; then
+  report "$yellow" SKIP "there are no tools for $(uname -s) $(uname -m)"
+  exit
+fi
+
+new_file=
+trap '[ -z "$new_file" ] || rm -f "$new_file"' EXIT
+trap 'exit 1' HUP INT TERM
+while IFS='|' read -r _ path tool_platform unpack checksum url; do
+  if [ "$tool_platform" = "$platform" ]; then install_tool "$path" "$unpack" "$checksum" "$url"; fi
+done <"$tools"

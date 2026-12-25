@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+#
+# Summary: look for new versions of the tools in shell/tools.txt
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: wsj update-tools-versions [--tool <names>] [--min-age-in-days <number>]
+
+Looks for new versions of the tools in shell/tools.txt at GitHub, and writes
+their URLs and checksums to this file. To install them, run wsj install-tools.
+
+  --tool <names>
+              only look for new versions of these tools, for example jq or
+              jq,yq. You can use the option more than once
+  --min-age-in-days <number>
+              only use versions that are at least this old, 7 by default. The
+              age of the files counts too. 0 accepts each version
+  -h, --help  show this help
+EOF
+}
+
+checkout="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+tools="$checkout/shell/tools.txt"
+jq="$checkout/.bin/jq"
+
+red='' green='' blue='' reset=''
+if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
+  red=$'\033[31m' green=$'\033[32m' blue=$'\033[34m' reset=$'\033[0m'
+fi
+
+# report <color> <word> <message>
+report() { printf '%s%-5s%s %s\n' "$1" "$2" "$reset" "$3"; }
+
+fail() {
+  echo "${red}ERROR${reset} $*" >&2
+  exit 1
+}
+
+all_tools="$(sed -n '/^#/!s/|.*//p' "$tools" | sort -u)"
+selected_tools=""
+
+# select_tools <names, separated by commas>
+select_tools() {
+  local name
+  for name in ${1//,/ }; do
+    grep -qxF -- "$name" <<<"$all_tools" || fail "--tool: unknown tool $name. The tools are: ${all_tools//$'\n'/, }"
+    selected_tools+="$name"$'\n'
+  done
+  [ -n "$selected_tools" ] || fail "--tool needs the name of a tool"
+}
+
+min_age=7
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --tool=*) select_tools "${1#*=}" ;;
+    --tool) select_tools "${2:-}"; shift ;;
+    --min-age-in-days=*) min_age="${1#*=}" ;;
+    --min-age-in-days) min_age="${2:-}"; shift $(($# > 1 ? 1 : 0)) ;;
+    -h | --help) usage; exit ;;
+    *) fail "unknown argument $1, see wsj update-tools-versions --help" ;;
+  esac
+  shift
+done
+[[ "$min_age" =~ ^(0|[1-9][0-9]{0,4})$ ]] || fail "--min-age-in-days needs a number of days"
+
+# new_release <repository> <current tag>, the highest version that is newer and old enough, or null
+new_release() {
+  curl -fsSL "https://api.github.com/repos/$1/releases?per_page=100" |
+    "$jq" --arg current "$2" --argjson min_age "$min_age" '
+      def version: [scan("[0-9]+") | tonumber];
+      def old_enough: fromdateiso8601 <= now - $min_age * 86400;
+      map(select(
+        (.draft or .prerelease | not)
+        and (.tag_name | version) > ($current | version)
+        and (.published_at | old_enough)
+        and all(.assets[]; .updated_at | old_enough)
+      )) | max_by(.tag_name | version)'
+}
+
+# version_of <tag>, for example 1.8.2 for jq-1.8.2
+version_of() { sed 's/^[^0-9]*//' <<<"$1"; }
+
+# new_line <line of the file> <release> <old version> <new version>
+new_line() {
+  local tool path platform unpack url file asset
+  IFS='|' read -r tool path platform unpack _ url <<<"$1"
+  [ "$unpack" = bin ] || fail "$tool for $platform: the checksum is only known if unpack is bin"
+  file="${url##*/}"
+  file="${file//"$3"/$4}"
+  asset="$("$jq" -r --arg file "$file" '.assets[] | select(.name == $file)
+    | select(.digest // "" | startswith("sha256:"))
+    | "\(.digest | ltrimstr("sha256:"))|\(.browser_download_url)"' <<<"$2")"
+  [ -n "$asset" ] || fail "$tool $4 has no file $file with a checksum for $platform"
+  echo "$tool|$path|$platform|$unpack|$asset"
+}
+
+[ -x "$jq" ] || "$checkout/bin/wsj-install-tools"
+[ -x "$jq" ] || fail "$jq is missing"
+
+content="$(cat "$tools")"
+changed=no
+for tool in $(sort -u <<<"${selected_tools:-$all_tools}"); do
+  url="$(sed -n "s/^$tool|.*|//p" "$tools" | head -n 1)"
+  [[ "$url" =~ ^https://github\.com/([^/]+/[^/]+)/releases/download/([^/]+)/[^/]+$ ]] ||
+    fail "$tool: $url is not a file of a release at GitHub"
+  repository="${BASH_REMATCH[1]}" tag="${BASH_REMATCH[2]}"
+  old="$(version_of "$tag")"
+  release="$(new_release "$repository" "$tag")" || fail "cannot read the releases of $repository"
+  if [ "$release" = null ]; then
+    report "$green" OK "$tool $old, there is no newer version that is at least $min_age days old"
+    continue
+  fi
+  new="$(version_of "$("$jq" -r .tag_name <<<"$release")")"
+
+  new_content=
+  while IFS= read -r line; do
+    case "$line" in "$tool|"*) line="$(new_line "$line" "$release" "$old" "$new")" ;; esac
+    new_content+="$line"$'\n'
+  done <<<"$content"
+  content="${new_content%$'\n'}"
+  changed=yes
+  report "$blue" NEW "$tool $new instead of $old, from $("$jq" -r '.published_at[:10]' <<<"$release")"
+done
+
+if [ $changed = yes ]; then
+  printf '%s\n' "$content" >"$tools"
+  echo "Check the changes in shell/tools.txt, then run: wsj install-tools"
+fi

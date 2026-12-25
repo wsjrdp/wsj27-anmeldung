@@ -36,22 +36,22 @@ usage() {
   echo "Usage: wsj [wt=<name> | env=<number>] [code=<name>] <command> [arguments]"
   echo
   commands | while read -r name; do
-    printf '  %-16s  %s\n' "$name" "$(summary_of "$name")"
+    printf '  %-21s  %s\n' "$name" "$(summary_of "$name")"
   done
   cat <<'USAGE'
-  help              show this help
+  help                   show this help
 
 Commands of hit, see hit help:
 
-  up, down, ps      start, stop or show the environment
-  r, rails          console, logs, bash, routes, seed
-  t, test           run the specs
-  a, attach         attach to a container
+  up, down, ps           start, stop or show the environment
+  r, rails               console, logs, bash, routes, seed
+  t, test                run the specs
+  a, attach              attach to a container
 
 A command uses the environment of the current directory. To select another one:
 
-  wt=<name>         environment in worktrees/<name>, wt=main is the main one
-  env=<number>      environment with this number, see wsj env
+  wt=<name>              environment in worktrees/<name>, wt=main is the main one
+  env=<number>           environment with this number, see wsj env
 
 The command then runs in the directory of this environment, also for relative
 paths. Example: wsj wt=foo up
@@ -59,8 +59,8 @@ paths. Example: wsj wt=foo up
 Each environment uses the wsj scripts of its own checkout. To test the scripts of
 another one:
 
-  code=<name>       use the scripts of worktrees/<name>, or with code=main those
-                    of the main checkout. Example: wsj code=bar wt=foo setup
+  code=<name>            use the scripts of worktrees/<name>, or with code=main those
+                         of the main checkout. Example: wsj code=bar wt=foo setup
 
 For the options of a command, run for example: wsj setup --help
 USAGE

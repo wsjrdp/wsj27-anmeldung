@@ -44,7 +44,13 @@ If your working directory is under `/usr/src/app`, you are inside the container.
   from another worktree.
 - `bin/` contains programs, `shell/` the files that a shell or a script sources.
 - `wsj <name>` runs `bin/wsj-<name>`. Add new commands as such a program with a line `# Summary: ...`,
-  not to `bin/hit`, which belongs to upstream. `.bin/` contains only the links for the `PATH`.
+  not to `bin/hit`, which belongs to upstream. `.bin/` contains only the links for the `PATH`, and the
+  tools of `shell/tools.txt`.
+- `bin/wsj-setup` installs `jq` and `yq` to `.bin` with `bin/wsj-install-tools`. `bin/wsj exec jq` uses this version.
+  - To update them, run `bin/wsj update-tools-versions`, for some of them with `--tool=jq,yq`. Do not edit versions and
+    checksums in `shell/tools.txt` yourself. Show the user the diff, then run `bin/wsj install-tools`.
+  - Do not lower `--min-age-in-days` unless the user asks for it.
+  - For a new tool, add one line for each platform to `shell/tools.txt`, and its path to `.gitignore`.
 - Variables for tools on the host belong in `shell/host-env.sh`, not in `.envrc`: `wsj` uses them without direnv.
 - There are up to 7 environments, "dev 0" to "dev 6". The number is `DEV_ENV_ID` in `.env`, and all
   ports are increased by `DEV_PORT_OFFSET` = number * 10000. If the user does not name an
