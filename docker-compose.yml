@@ -138,6 +138,17 @@ services:
     restart: unless-stopped
     build:
       context: ./docker/mailcatcher
+    command: sh /menu/start-mailcatcher.sh
+    volumes:
+      - ./docker/menu:/menu:ro
+      - &components
+        type: bind
+        source: ./docker/components.json
+        target: /components.json
+        read_only: true
+        bind:
+          # Without the file, docker would create a directory
+          create_host_path: false
     ports:
       - "127.0.0.1:${DEV_SMTP_PORT:-1025}:1025"
       - "127.0.0.1:${DEV_MAILCATCHER_PORT:-1080}:1080"
@@ -147,7 +158,9 @@ services:
       timeout: 5s
 
   mailpit:
-    image: ghcr.io/axllent/mailpit:v1.35.1
+    image: wsj27-anmeldung/mailpit
+    build:
+      context: ./docker/mailpit
     scale: ${DEV_MAILPIT_SCALE:-1}
     restart: unless-stopped
     environment:
@@ -158,6 +171,9 @@ services:
       MP_SMTP_MAX_RECIPIENTS: 10000
       MP_MAX_MESSAGES: 0
       MP_DISABLE_VERSION_CHECK: 1
+    volumes:
+      - ./docker/menu:/menu:ro
+      - *components
     ports:
       - "127.0.0.1:${DEV_SMTP_PORT:-1025}:1025"
       - "127.0.0.1:${DEV_MAILCATCHER_PORT:-1080}:1080"

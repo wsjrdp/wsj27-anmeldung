@@ -28,6 +28,9 @@ services:
   mailcatcher:
     image: wsj27-anmeldung/mailcatcher:${COMPOSE_PROJECT_NAME}
 
+  mailpit:
+    image: wsj27-anmeldung/mailpit:${COMPOSE_PROJECT_NAME}
+
 volumes:
   hitobito_bundle:
     external: false
