@@ -29,6 +29,7 @@ commits on top of it. The list helps to decide what to keep when we rebase onto 
 | Describe the components of an environment … | `shell/components.yml`, `bin/wsj-update-components`: the web pages for `wsj env`, containers and the wagon, and the files that a new worktree copies. `shell/checksums.sh`: the checksums of copied and generated files. `wsj worktree remove` and `prune` warn about these files only if they changed | Never |
 | Show the migrations that wsj db copy runs … | `bin/wsj-db`: compares the migrations in the database before and after the restart | Never |
 | Keep the gem versions, show missing migrations … | `docker/rails/init-local-files.sh`, the entrypoints: only `rails` writes the local Gemfiles, and never an incomplete one. The others check the gems with `BUNDLE_FROZEN`. The worker waits for the migrations. `bin/wsj-up`, `shell/app.sh`: `wsj up` shows missing migrations, `--migrate` runs them. `docker/rails/migrations.sh`: the check for wsj and the containers | Upstream has the same change of the Gemfiles, only for this part |
+| Show what wsj worktree remove keeps and deletes … | `bin/wsj-worktree`: `remove` and `prune` list the branches with the reason, the containers, volumes and images before the question. `bin/worktree`: reports a dropped database only if there was one | Never |
 
 Changes without a comment in the file:
 

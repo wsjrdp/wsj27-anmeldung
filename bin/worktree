@@ -308,7 +308,7 @@ remove() {
 
   local db
   db="$(dev_db "$name")"
-  if compose exec -T postgres dropdb -U hitobito --if-exists "$db" >/dev/null 2>&1; then
+  if compose exec -T postgres dropdb -U hitobito "$db" >/dev/null 2>&1; then
     echo "dropped database $db"
     compose run --rm --no-deps -T --entrypoint bash rails \
       -c "rm -f '/seed/done-$db' '/seed/dump-in-$db'" >/dev/null 2>&1 || true

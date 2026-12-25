@@ -85,7 +85,7 @@ Deletes the containers, the images, the gems, the database, the git worktrees an
 each branch that has no unmerged commits. Unmerged branches stay, and branches at GitHub are never
 deleted. It also cleans up if somebody deleted worktrees/<name> by hand.
 
-It shows what will be lost and asks first.
+It shows what stays and what will be deleted, and asks first.
 
   --force   do not ask, also if files are not committed
 USAGE
@@ -96,7 +96,7 @@ usage_prune() {
 Usage: wsj worktree prune [--dry-run]
 
 Does the same as remove for all merged worktrees, and for those that were deleted
-by hand. It shows them and asks first. It skips:
+by hand. It shows what stays and what will be deleted, and asks first. It skips:
 
   - merged worktrees that run, or that have files that are not committed
   - worktrees without a commit, because they can be new
@@ -174,7 +174,7 @@ check_exists() {
 
 fetch() {
   local repo ssh
-  echo "Getting the current state from GitHub"
+  echo "Running git fetch origin in each repository, to see which commits are merged at GitHub"
   while read -r repo; do
     {
       ssh="${GIT_SSH_COMMAND:-$(git -C "$root/$repo" config core.sshCommand || echo ssh)}"
@@ -389,6 +389,89 @@ remove_worktree() {
   "$own_root/bin/worktree" remove "$1" --force
 }
 
+# object_names <kind> <project> [options], without the project at the start
+object_names() {
+  local format='{{.Name}}'
+  if [ "$1" = container ]; then format='{{.Names}}'; fi
+  docker "$1" ls "${@:3}" --format "$format" --filter "label=com.docker.compose.project=$2" |
+    sed "s/^$2[_-]//" | sort
+}
+
+# show_list <title>, with the lines of the input
+show_list() {
+  local lines
+  lines="$(cat)"
+  if [ -n "$lines" ]; then printf '  %s:\n%s\n' "$1" "$(sed 's/^/    /' <<<"$lines")"; fi
+}
+
+# show_line <title>, with the lines of the input in one line
+show_line() {
+  local line
+  line="$(paste -sd , - | sed 's/,/, /g')"
+  if [ -n "$line" ]; then echo "  $1: $line"; fi
+}
+
+# image_names <project>, those without a name only as a number
+image_names() {
+  built_images "$1" | awk -v tag=":$1" '
+    sub("^wsj27-anmeldung/", "") { sub(tag "$", ""); print; next }
+    { unnamed++ }
+    END { if (unnamed) print unnamed " older without a name" }'
+}
+
+# branches <name> <kept|deleted>
+branches() {
+  local repo branch created_branch admin fate reason
+  created_branch="$(config_value "$1" BRANCH)"
+  while read -r repo; do
+    branch="$(worktree_branch "$1" "$repo")"
+    if [ "$2" = kept ] && [ -n "$created_branch" ] && [ "$branch" != "$created_branch" ] &&
+      git -C "$root/$repo" show-ref --quiet --verify "refs/heads/$created_branch"; then
+      echo "$(checkout_name "$repo"): $created_branch (not checked out in this worktree)"
+    fi
+    if [ -z "$branch" ]; then
+      admin="$(admin_directory "$1" "$repo")"
+      if [ "$2" = deleted ] && [ -n "$admin" ]; then
+        echo "$(checkout_name "$repo"): no branch, but commit $(cut -c 1-9 "$admin/HEAD"). Commits in no branch will be lost"
+      fi
+      continue
+    fi
+    git -C "$root/$repo" show-ref --quiet --verify "refs/heads/$branch" || continue
+    fate=deleted
+    case "$(branch_state "$root/$repo" "$branch")" in
+      main) fate=kept reason="the main branch" ;;
+      unmerged) fate=kept reason="commits that are not merged: $(unmerged_commits "$root/$repo" "$branch")" ;;
+      contained) reason="its commits are also in another branch" ;;
+      new) reason="no commits of its own" ;;
+      merged) reason=merged ;;
+    esac
+    if [ "$fate" = "$2" ]; then echo "$(checkout_name "$repo"): $branch ($reason)"; fi
+  done < <(repositories)
+}
+
+# The database that bin/worktree run created in the main environment
+run_database() {
+  docker compose --project-directory "$root" exec -T postgres psql -U hitobito -d postgres -tAc \
+    "select datname from pg_database where datname = 'hitobito_dev_${1//[^a-zA-Z0-9_]/_}'" </dev/null 2>/dev/null || true
+}
+
+# show_removal <name>, what remove_worktree keeps and deletes
+show_removal() {
+  local project kept
+  project="$(project_name "$1")"
+  kept="$(branches "$1" kept)"
+  if [ -n "$kept" ]; then echo "This will stay:"; show_list "local branches" <<<"$kept"; fi
+  echo "This will be deleted:"
+  branches "$1" deleted | show_list "local branches"
+  if [ -d "$root/worktrees/$1" ]; then echo "  directory: worktrees/$1"; fi
+  object_names container "$project" --all | show_line containers
+  object_names volume "$project" |
+    sed -e 's/^postgres$/& (the database)/' -e 's/^hitobito_bundle$/& (the gems)/' | show_line volumes
+  object_names network "$project" | show_line networks
+  image_names "$project" | show_line images
+  run_database "$1" | show_line "database in the main environment"
+}
+
 confirm() {
   local answer
   [ -t 0 ] || fail "run this command in a terminal to confirm"
@@ -409,10 +492,9 @@ remove() {
   describe "$name"
   if [ "${2:-}" != --force ]; then
     echo "worktrees/$name is $state"
-    if [ -n "$details" ]; then sed 's/^/  /' <<<"${details%$'\n'}"; fi
     unsaved="$(unsaved_files "$name")"
     if [ -n "$unsaved" ]; then echo "These files are not committed, they will be lost:"$'\n'"$unsaved"; fi
-    echo "Its containers, images, gems and database will be deleted. Branches with unmerged commits stay."
+    show_removal "$name"
     confirm "Remove worktrees/$name?"
   fi
   cd "$root"
@@ -432,7 +514,7 @@ prune() {
     describe "$name"
     if [ "$state" = deleted ] && [ -z "$(remaining_files "$name")" ]; then
       echo "remove  $name: deleted by hand"
-      if [ -n "$details" ]; then sed 's/^/        /' <<<"${details%$'\n'}"; fi
+      show_removal "$name" | sed 's/^/        /'
       removable+=("$name")
     elif [ "$state" = deleted ]; then
       echo "keep    $name: deleted by hand, but files are left. To delete them: wsj worktree remove $name"
@@ -446,6 +528,7 @@ prune() {
       echo "keep    $name: merged, but it runs. To stop it: wsj wt=$name down"
     else
       echo "remove  $name: merged"
+      show_removal "$name" | sed 's/^/        /'
       removable+=("$name")
     fi
   done < <(names)
