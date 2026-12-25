@@ -15,7 +15,7 @@ of the current environment, also without direnv. Examples:
 
   wsj shell
   wsj wt=foo shell fish
-  wsj shell bash -c 'cd hitobito_wsjrdp_2027 && rspec spec/models'
+  wsj shell bash -c 'cd hitobito_wsjrdp_2027 && bundle exec rspec spec/models'
 
 Without a name, it opens the shell that you use now, also if a script or a
 program calls it. If it finds none, it opens your login shell.

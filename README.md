@@ -332,12 +332,19 @@ others:
 wsj exec psql --version    # run one program
 wsj shell                  # open your shell with this environment
 wsj shell fish             # open another shell
-wsj shell bash -c 'cd hitobito_wsjrdp_2027 && rspec spec/models'    # run a command line
+wsj shell bash -c 'cd hitobito_wsjrdp_2027 && bundle exec rspec spec/models'    # run a command line
 wsj wt=my-feature shell    # the same for another environment
 ```
 
 In `wsj shell`, the start files of your shell can still change the `PATH`. With `-c`, this applies to zsh
 (`~/.zshenv`), but not to bash.
+
+**Gems on the host:** The containers install missing gems when they start, the host does not. After a change of
+the gems of the wagon, run this in the main checkout:
+
+```bash
+wsj shell bash -c 'cd hitobito_wsjrdp_2027 && bundle install'
+```
 
 **Your own values:** Put them into `.host-env.local`, with lines like `export NAME=value`. Git ignores it. It
 applies to all environments, and both ways load it. Only direnv loads `.envrc.local`, use it for functions

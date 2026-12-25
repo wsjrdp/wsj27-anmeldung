@@ -35,7 +35,7 @@ If your working directory is under `/usr/src/app`, you are inside the container.
   ```bash
   bin/wsj wt=<name> up
   bin/wsj wt=<name> exec psql --version
-  bin/wsj wt=<name> shell bash -c "cd hitobito_wsjrdp_2027 && rspec spec/models"
+  bin/wsj wt=<name> shell bash -c "cd hitobito_wsjrdp_2027 && bundle exec rspec spec/models"
   ```
 
   Use `bash -c`, not `zsh -c`: zsh reads `~/.zshenv`, which can change the `PATH`.
