@@ -24,6 +24,7 @@ commits on top of it. The list helps to decide what to keep when we rebase onto 
 | Let webpack wait for the first migrations, protect the main branches … | `docker/rails/webpack-entrypoint.sh`: without it, a new environment without a copied database shows only errors. `AGENTS.md`: agents do not commit on the default branch at GitHub and do not move it. The exceptions are the release of the wagon and the rebase onto upstream | Drop the part for webpack when the core uses jsbundling |
 | Let wsj test install missing gems … | `bin/_hit/test/env`: installs missing gems and stops at the first error. The spec commands use `bundle exec` | Never |
 | Start the app and webpack faster … | `docker/rails/render_erb.rb`: webpack renders its ERB files with one Rails process instead of five, and starts after Rails. The entrypoint of Rails waits for the database. `restart` of `redis` in `docker-compose.yml`, as for the other services | Our core stops using webpacker, only the part for webpack. Upstream has the `restart` of `redis` |
+| Install jq and yq … | `wsj setup` runs `bin/wsj-install-tools`. It installs the tools of `shell/tools.txt` to `.bin`. `bin/wsj-update-tools-versions` looks for new versions | Never |
 
 Changes without a comment in the file:
 

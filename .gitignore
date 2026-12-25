@@ -25,6 +25,8 @@
 /.envrc.local
 /.host-env.local
 /.venv
+/.bin/jq
+/.bin/yq
 .DS_Store
 
 # Ruby tools on the host, see doc/emacs
