@@ -81,6 +81,8 @@ If your working directory is under `/usr/src/app`, you are inside the container.
   `bin/agent` and `docker compose` select the environment by the current directory, so check it
   before you change or delete data. The worktree of this repository is
   `worktrees/<name>/wsj27-anmeldung`, not `development` as in the docs of upstream.
+- `worktrees/<name>` itself is not a checkout. Its file `.git` stops git there with an error, so that git does not use
+  the main checkout. Do not delete it. Run git in one of the checkouts.
 - `bin/wsj-setup` and `bin/worktree` write `.worktrees-config/<name>`. Do not edit or delete it: `bin/wsj worktree`
   needs it to clean up if somebody deleted `worktrees/<name>` by hand.
 - Run `bin/wsj worktree remove --force` only if the user asks for it. It deletes files that are not

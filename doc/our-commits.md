@@ -30,6 +30,7 @@ commits on top of it. The list helps to decide what to keep when we rebase onto 
 | Show the migrations that wsj db copy runs … | `bin/wsj-db`: compares the migrations in the database before and after the restart | Never |
 | Keep the gem versions, show missing migrations … | `docker/rails/init-local-files.sh`, the entrypoints: only `rails` writes the local Gemfiles, and never an incomplete one. The others check the gems with `BUNDLE_FROZEN`. The worker waits for the migrations. `bin/wsj-up`, `shell/app.sh`: `wsj up` shows missing migrations, `--migrate` runs them. `docker/rails/migrations.sh`: the check for wsj and the containers | Upstream has the same change of the Gemfiles, only for this part |
 | Show what wsj worktree remove keeps and deletes … | `bin/wsj-worktree`: `remove` and `prune` list the branches with the reason, the containers, volumes and images before the question. `bin/worktree`: reports a dropped database only if there was one | Never |
+| Stop git in worktrees/<name> outside of the checkouts … | `shell/git-lock.sh`: a `.git` file without a repository. `bin/worktree` and `wsj setup` write it | Never |
 
 Changes without a comment in the file:
 

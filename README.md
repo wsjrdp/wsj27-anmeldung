@@ -328,6 +328,7 @@ The directory contains a git worktree of each repository, all on the branch `my-
 | `.envrc` | Loads the environment for tools on the host with direnv |
 | `.venv` | Points uv and editors to `wsjrdp_scripts/.venv` |
 | `docker-compose.yml` | Lets `docker compose` find this environment |
+| `.git` | Stops git with an error in this directory. Without it, git would use the main checkout. Run git in one of the checkouts |
 
 Rules for these environments:
 
