@@ -43,7 +43,7 @@ usage() {
 
 Commands of hit, see hit help:
 
-  up, down, ps           start, stop or show the environment
+  down, ps               stop or show the environment
   r, rails               console, logs, bash, routes, seed
   t, test                run the specs
   a, attach              attach to a container
@@ -143,7 +143,7 @@ if is_command "$name"; then
   exec "$bin/wsj-$name" "$@"
 fi
 case "$name" in
-  up | down | ps | r | rails | t | test | a | attach)
+  down | ps | r | rails | t | test | a | attach)
     use_host_env
     exec "$bin/hit" "$@"
     ;;

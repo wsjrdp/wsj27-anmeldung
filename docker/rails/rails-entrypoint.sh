@@ -12,13 +12,13 @@ checkout_root() {
     esac
 }
 
-# Compares the files with the database, because a start of Rails takes some seconds
+source /usr/src/app/docker/rails/migrations.sh
+
 migrations_pending() {
-    local done
-    done="$(PGPASSWORD="$RAILS_DB_PASSWORD" psql -h "$RAILS_DB_HOST" -p "$RAILS_DB_PORT" -U "$RAILS_DB_USERNAME" \
+    local applied
+    applied="$(PGPASSWORD="$RAILS_DB_PASSWORD" psql -h "$RAILS_DB_HOST" -p "$RAILS_DB_PORT" -U "$RAILS_DB_USERNAME" \
         -d "$RAILS_DB_NAME" -Atc 'SELECT version FROM schema_migrations' 2>/dev/null)" || return 0
-    comm -23 <(cat <(ls db/migrate) <(ls ../hitobito_*/db/migrate) | sed -n 's/^\([0-9]\{14\}\)_.*\.rb$/\1/p' | sort) \
-        <(sort <<< "$done") | grep -q .
+    [ -n "$(missing_migrations .. "$applied")" ]
 }
 
 initialize() {
@@ -46,14 +46,13 @@ initialize() {
         openssl genpkey -algorithm RSA -out jwt_signing_key.pem -pkeyopt rsa_keygen_bits:2048
     fi
 
-    /usr/src/app/docker/rails/init-local-files.sh "$root"
-
     if [ -z "$SKIP_BUNDLE_INSTALL" ]; then
+        /usr/src/app/docker/rails/init-local-files.sh "$root"
         echo "Installing gems if necessary"
         bundle check >/dev/null 2>&1 || bundle install
     else
         echo "Waiting for gems to be installed"
-        while ! bundle check >/dev/null 2>&1; do
+        while ! BUNDLE_FROZEN=true bundle check >/dev/null 2>&1; do
             echo -n "."
             sleep 1
         done
@@ -61,9 +60,12 @@ initialize() {
 
     until pg_isready -q -h "$RAILS_DB_HOST" -p "$RAILS_DB_PORT" -U "$RAILS_DB_USERNAME"; do sleep 0.1; done
 
-    if [ -z "$SKIP_RAILS_MIGRATIONS" ] && ! migrations_pending; then
+    if ! migrations_pending; then
         echo "↪️  Skipping migrations because none is pending"
-    elif [ -z "$SKIP_RAILS_MIGRATIONS" ]; then
+    elif [ -n "$SKIP_RAILS_MIGRATIONS" ]; then
+        echo "Waiting for Rails to run the migrations. If it already runs, restart it"
+        while migrations_pending; do sleep 1; done
+    else
         echo "⚙️  Performing migrations"
         bundle exec rails db:migrate wagon:migrate
         echo "✅ Migrations done"

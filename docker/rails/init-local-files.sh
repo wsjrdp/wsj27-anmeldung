@@ -20,18 +20,28 @@ gemfile="${BUNDLE_GEMFILE:-Gemfile.local}"
 
 [ -d "$core" ] || { echo "init-local-files: no hitobito checkout in $root" >&2; exit 1; }
 
+# Another container can run bundler at the same time. With an incomplete Gemfile, it would drop the locked versions
+copy() {
+  local new
+  ! cmp -s "$1" "$2" || return 0
+  new="$(mktemp "$2.XXXXXX")"
+  cp "$1" "$new"
+  chmod 644 "$new"
+  mv -f "$new" "$2"
+}
+
 mkdir -p "$core/tmp/pids" "$core/log"
 
 if [ -z "${SKIP_WAGONFILE:-}" ]; then
   echo "⚙ Activating Wagonfile.development"
-  cp "$core/Wagonfile.development" "$core/Wagonfile"
+  copy "$core/Wagonfile.development" "$core/Wagonfile"
 fi
 
 echo "⚙ Creating local copies of Gemfile and Gemfile.lock"
-cp "$core/Gemfile" "$core/$gemfile"
+copy "$core/Gemfile" "$core/$gemfile"
 # Keep the resolved gems of the wagons until the core's lockfile changes.
 if [ ! -s "$core/$gemfile.lock" ] || [ "$core/Gemfile.lock" -nt "$core/$gemfile.lock" ]; then
-  cp "$core/Gemfile.lock" "$core/$gemfile.lock"
+  copy "$core/Gemfile.lock" "$core/$gemfile.lock"
 fi
 
 # Wagons get the same treatment, because bundler is also run from a wagon directory -- by
@@ -40,6 +50,6 @@ fi
 # is the core's, see the core's doc/developer/local_setup.md.
 for wagon in "$root"/hitobito_*; do
   [ -f "$wagon/Gemfile" ] || continue
-  cp "$wagon/Gemfile" "$wagon/$gemfile"
-  cp "$core/$gemfile.lock" "$wagon/$gemfile.lock"
+  copy "$wagon/Gemfile" "$wagon/$gemfile"
+  copy "$core/$gemfile.lock" "$wagon/$gemfile.lock"
 done
