@@ -11,6 +11,7 @@ here="$(/bin/pwd -P)"
 own_root="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)"
 source "$own_root/shell/environment.sh"
 source "$own_root/shell/checksums.sh"
+source "$own_root/shell/git-lock.sh"
 root="$(main_checkout "$own_root")"
 # The copy in a worktree cannot delete itself
 if [ "${1:-}" = remove ] && [ "$own_root" = "$root/worktrees/${2:-}/wsj27-anmeldung" ]; then
@@ -148,7 +149,7 @@ names() {
   {
     for dir in "$root"/worktrees/*/; do
       dir="${dir%/}"
-      if [ -d "$dir" ] && [ ! -e "$dir/.git" ]; then echo "${dir##*/}"; fi
+      if [ -d "$dir" ] && { [ ! -e "$dir/.git" ] || has_git_lock "$dir"; }; then echo "${dir##*/}"; fi
     done
     for file in "$root"/.worktrees-config/*; do
       if [ -f "$file" ]; then echo "${file##*/}"; fi
@@ -230,7 +231,7 @@ remaining_files() {
   [ ! -d "$root/worktrees/$1" ] ||
     (cd "$root/worktrees/$1" && find . \( -path ./hitobito/public/packs\* -o -path ./hitobito/log -o \
       -path ./hitobito/tmp -o -path ./hitobito/node_modules \) -prune -o \( -type f -o -type l \) \
-      ! -name .DS_Store ! -path ./docker-compose.yml ! -path ./.env ! -path ./.envrc ! -path ./.venv \
+      ! -name .DS_Store ! -path ./.git ! -path ./docker-compose.yml ! -path ./.env ! -path ./.envrc ! -path ./.venv \
       ! -path ./wsj27-anmeldung/.env ! -path ./wsj27-anmeldung/docker-compose.override.yml -print) |
     sed "s|^\./|worktrees/$1/|" | without_recorded_files "$1"
   changed_files "$root" "$1" | sed 's/$/ (changed)/'
@@ -253,6 +254,7 @@ other_files() {
   checkouts="$(repositories | while read -r repo; do checkout_name "$repo"; done)"
   for path in "$root/worktrees/$1"/* "$root/worktrees/$1"/.[!.]*; do
     [ -e "$path" ] || [ -L "$path" ] || continue
+    if [ "${path##*/}" = .git ] && has_git_lock "${path%/*}"; then continue; fi
     case "${path##*/}" in docker-compose.yml | .env | .envrc | .venv | .DS_Store) continue ;; esac
     if ! grep -qxF -e "${path##*/}" <<<"$checkouts"; then echo "${path##*/}"; fi
   done

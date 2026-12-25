@@ -1128,6 +1128,15 @@ copy_db_source() {
   database_copied=yes
 }
 
+lock_git() {
+  if has_git_lock "$directory"; then
+    report OK "$directory/.git exists"
+  else
+    write_git_lock "$directory"
+    report ADD "$directory/.git, stops git outside of the checkouts"
+  fi
+}
+
 write_envrc() {
   file=$directory/.envrc
   content='# Written by bin/wsj-setup, for direnv. The values are in shell/host-env.sh
@@ -1210,7 +1219,7 @@ set_up_worktree() {
   for checkout in hitobito "$MAIN_WAGON" "$SCRIPTS"; do
     [ -e "$checkout/.git" ] || fail "$checkout does not exist. Run bin/wsj wt=main setup first"
   done
-  if [ -e "$directory/.git" ]; then
+  if [ -e "$directory/.git" ] && ! has_git_lock "$directory"; then
     fail "$directory is a git worktree itself. Use another name or remove it"
   fi
   # A new environment with the same name would get the old database
@@ -1233,6 +1242,7 @@ set_up_worktree() {
   unlock_env_ids
   set_env "COMPOSE_PROJECT_NAME=$project" "DEV_CHECKOUT=$directory" "RAILS_UID=$(id -u)"
   create_worktrees
+  lock_git
   select_docker_files
   # The branch can have services that the source does not have
   # shellcheck disable=SC2046 # one argument for each line
@@ -1477,6 +1487,7 @@ request_offset() {
 # The programs of this checkout. In worktrees/<name>/wsj27-anmeldung, it is not the main one
 bin=$(CDPATH='' cd "$(dirname "$0")" && /bin/pwd -P)
 . "$bin/../shell/checksums.sh"
+. "$bin/../shell/git-lock.sh"
 
 pull=no cache=yes build=yes start=no install_tools=yes requested_offset= worktree= selected=no
 login_person= impersonate_delay= smtp_server= requested_from= db_from= seed_data=no

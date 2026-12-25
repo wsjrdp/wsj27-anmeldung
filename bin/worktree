@@ -20,6 +20,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)"
 source "$root/shell/environment.sh"
 source "$root/shell/branch-state.sh"
+source "$root/shell/git-lock.sh"
 root="$(main_checkout "$root")"
 
 # Relative to $root, with . for the development repo itself.
@@ -126,6 +127,7 @@ create() {
   local dest="$root/worktrees/$name"
 
   mkdir -p "$dest" "$root/.worktrees-config"
+  write_git_lock "$dest"
   # Needed to clean up if somebody deletes $dest by hand
   [ -e "$root/.worktrees-config/$name" ] || echo "BRANCH=$branch" > "$root/.worktrees-config/$name"
 
@@ -252,7 +254,7 @@ remove() {
   local name="${1:?usage: bin/worktree remove <name> [--force]}"
   local dest="$root/worktrees/$name"
   [ -d "$dest" ] || { echo "no worktree at $dest" >&2; exit 1; }
-  [ -e "$dest/.git" ] && { echo "$dest is a worktree itself, remove it with: git worktree remove" >&2; exit 1; }
+  [ -e "$dest/.git" ] && ! has_git_lock "$dest" && { echo "$dest is a worktree itself, remove it with: git worktree remove" >&2; exit 1; }
 
   if has_environment "$name" && ! docker info >/dev/null 2>&1; then
     echo "worktrees/$name has its own containers. Run this command on the host, with docker running." >&2
@@ -274,7 +276,7 @@ remove() {
   if has_environment "$name"; then
     environment_compose "$name" down --volumes --remove-orphans
   fi
-  rm -f "$dest/docker-compose.yml" "$dest/.env" "$dest/.envrc" "$dest/.venv"
+  rm -f "$dest/.git" "$dest/docker-compose.yml" "$dest/.env" "$dest/.envrc" "$dest/.venv"
 
   for repo in $(repos); do
     local checkout="$(checkout_name "$repo")"
