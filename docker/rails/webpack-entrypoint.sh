@@ -4,6 +4,11 @@ set -e
 
 rm -f tmp/pids/server.pid
 
+# Some assets need the tables of the database, and webpack does not repeat a failed compilation. Without it, Rails
+# also starts faster
+echo "Waiting for Rails"
+until (exec 3<>/dev/tcp/rails/3000) 2>/dev/null; do sleep 0.2; done
+
 while [ ! -f ./Wagonfile ]; do
     echo "Waiting for Wagonfile"
     sleep 1
@@ -17,13 +22,8 @@ done
 echo "Running yarn install"
 yarn install --no-progress --frozen-lockfile
 
-# Some assets need the tables of the database, and webpack does not repeat a failed compilation
-if [ ! -e public/packs/manifest.json ]; then
-    echo "Waiting for Rails to finish the migrations"
-    until (exec 3<>/dev/tcp/rails/3000) 2>/dev/null; do sleep 1; done
-fi
-
 echo "➡️ Handing control over to '$*''"
 
 echo "⚙️  Executing: $@"
+ruby /usr/src/app/docker/rails/render_erb.rb
 exec bundle exec "$@"
