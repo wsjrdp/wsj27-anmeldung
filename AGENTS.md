@@ -74,13 +74,23 @@ If your working directory is under `/usr/src/app`, you are inside the container.
 - Run `bin/wsj worktree remove --force` only if the user asks for it. It deletes files that are not
   committed and the database.
 - Do not write the version of the core into other files. Read it from `.core-comitish`.
-- Do not push. Give the user the command.
+- **NEVER commit on the main branch of a repository.** This is the default branch at GitHub, to which `origin/HEAD`
+  points: `wsj27` in this repository and in `hitobito`, `main` in `hitobito_wsjrdp_2027` and `wsjrdp_scripts`. If
+  `origin/HEAD` points to another branch, the rule applies to both. Check the branch before each commit. If it is
+  the main branch, create a new one first.
+- **NEVER move the main branch locally**: no fast-forward, no merge, no rebase, no reset, also not with `git pull`
+  or `git branch -f`. Changes get there only through GitHub. Start new branches at `origin/HEAD`.
+- The only exception in `hitobito_wsjrdp_2027` is the versioning: the skill `version-commit` must create the release
+  commit directly on `main`. Use it only when the user asks for a release. If `main` is not up to date, the user
+  updates it.
+- Do not push. Give the user the command. It pushes your own branch. It pushes to the main branch only in two
+  cases: for a release of the wagon, and at the end of a rebase onto a newer version of `hitobito/development`
+  (see "Rebasing onto a newer upstream").
 
 ## Changing this branch
 
-- The main branch is `wsj27`, here and in our fork at GitHub (`origin`). Start new branches there and merge into
-  it. `main` is only an unchanged copy of upstream: do not commit to it and do not compare with it to find
-  out what is merged.
+- The main branch is `wsj27`, here and in our fork at GitHub (`origin`). `main` is only an unchanged copy of
+  upstream: do not commit to it and do not compare with it to find out what is merged.
 - Keep the diff to upstream small. Do not reformat, rename or move upstream code.
 - Do not adapt upstream docs, also not `*.upstream.md`. Setup instructions belong in `README.md`, the
   Emacs setup in `doc/emacs`, rules for agents in this file.
@@ -162,16 +172,17 @@ git cherry-pick --continue
 
 Only when the user asks for it. The working tree must be clean.
 
-1. Get upstream and keep the old state:
+1. Get upstream and create a branch for the rebase:
 
    ```bash
    git fetch upstream    # bin/wsj-setup adds this remote
-   git branch wsj27-before-rebase wsj27
-   git log --oneline wsj27..upstream/main
+   git fetch origin
+   git switch --no-track -c upstream-rebase origin/wsj27
+   git log --oneline origin/wsj27..upstream/main
    ```
 
    Read the new upstream commits before you continue.
-2. Run `git rebase upstream/main wsj27`. If "Upgrade to ruby 3.3" conflicts and upstream contains it,
+2. Run `git rebase upstream/main`. If "Upgrade to ruby 3.3" conflicts and upstream contains it,
    run `git rebase --skip`.
 3. Resolve conflicts by purpose, not by side:
    - `docker/rails/Dockerfile`: keep Ruby 3.3, Node.js 16 and Bundler 2.5.22, even if upstream is
@@ -198,7 +209,7 @@ Only when the user asks for it. The working tree must be clean.
    - `docker-publish.yml` and new workflows that publish: delete them.
    - Upstream docs: take upstream. Its changes to `README.md` and `AGENTS.md` go into `*.upstream.md`
      without a conflict. Read them, because `README.md` or this file can need the same change:
-     `git diff wsj27-before-rebase wsj27 -- '*.upstream.md'`
+     `git diff origin/wsj27 upstream-rebase -- '*.upstream.md'`
 4. Look for upstream changes that merge without a conflict but do not fit. This must find nothing:
 
    ```bash
@@ -209,7 +220,7 @@ Only when the user asks for it. The working tree must be clean.
 5. Compare the old and the new commits. Explain each difference to the user:
 
    ```bash
-   git range-diff upstream/main wsj27-before-rebase wsj27
+   git range-diff upstream/main origin/wsj27 upstream-rebase
    ```
 
 6. Test it. Ask before you restart a running setup or replace its data:
@@ -219,4 +230,4 @@ Only when the user asks for it. The working tree must be clean.
    - `bin/wsj test core` and `bin/wsj test wsjrdp_2027`, with some specs in each. `git status` in the
      core and in the wagon must show no new changes.
 7. Update `doc/our-commits.md`, and this file if a rule changed. Tell the user the push command
-   (`git push --force-with-lease origin wsj27`) and that colleagues must reset their branch.
+   (`git push --force-with-lease origin upstream-rebase:wsj27`) and that colleagues must reset their branch.
