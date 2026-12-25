@@ -1,0 +1,53 @@
+# The components that an environment can have. A component is one or more services of docker compose.
+# docker/components.json shows which of them an environment uses, with the URLs. To write it: wsj update-components
+#
+# <component>:
+#   selection:   always    each environment has it
+#                optional  selected if COMPOSE_PROFILES in .env contains the name of the component
+#                one_of    an environment has exactly one component of the group
+#   group:       only for one_of. DEV_<GROUP> in .env is the selected component, for example DEV_SMTP_SERVER
+#   default:     only for one_of. true for the component to use without a value in .env
+#   copy:        what a new worktree copies from another environment
+#     files:     files and directories that git ignores, relative to the directory of the environment
+#   pages:       its web pages
+#     - name:      for people, for example in a menu
+#       port_env:  the variable in .env with the port
+#       path:      the rest of the URL
+#       login:     user and password for development
+#       hint:      a short explanation
+
+app:
+  selection: always
+  copy:
+    files:
+      - hitobito_wsjrdp_2027/config/wsjrdp_credentials.local.yml
+  pages:
+    - name: WSJRDP 2027 Anmeldung
+      port_env: DEV_RAILS_PORT
+      path: /
+
+webpack:
+  selection: always
+  pages:
+    - name: Webpack
+      port_env: DEV_WEBPACK_PORT
+      path: /webpack-dev-server
+
+mailpit:
+  selection: one_of
+  group: smtp-server
+  default: true
+  pages:
+    - name: Mailpit
+      port_env: DEV_MAILCATCHER_PORT
+      path: /
+      hint: all sent mails
+
+mailcatcher:
+  selection: one_of
+  group: smtp-server
+  pages:
+    - name: Mailcatcher
+      port_env: DEV_MAILCATCHER_PORT
+      path: /
+      hint: all sent mails

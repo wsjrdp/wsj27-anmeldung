@@ -10,6 +10,7 @@ unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES ${!DE
 here="$(/bin/pwd -P)"
 own_root="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)"
 source "$own_root/shell/environment.sh"
+source "$own_root/shell/checksums.sh"
 root="$(main_checkout "$own_root")"
 # The copy in a worktree cannot delete itself
 if [ "${1:-}" = remove ] && [ "$own_root" = "$root/worktrees/${2:-}/wsj27-anmeldung" ]; then
@@ -221,13 +222,18 @@ is_deleted() {
   done < <(repositories)
 }
 
+# without_recorded_files <name>, removes the paths from the main checkout that have a checksum
+without_recorded_files() { grep -vxF -f <(recorded_files "$root" "$1"; echo /) || true; }
+
 # remaining_files <name>, those that neither our scripts nor the containers wrote
 remaining_files() {
   [ ! -d "$root/worktrees/$1" ] ||
     (cd "$root/worktrees/$1" && find . \( -path ./hitobito/public/packs\* -o -path ./hitobito/log -o \
       -path ./hitobito/tmp -o -path ./hitobito/node_modules \) -prune -o \( -type f -o -type l \) \
       ! -name .DS_Store ! -path ./docker-compose.yml ! -path ./.env ! -path ./.envrc ! -path ./.venv \
-      ! -path ./wsj27-anmeldung/.env ! -path ./wsj27-anmeldung/docker-compose.override.yml -print)
+      ! -path ./wsj27-anmeldung/.env ! -path ./wsj27-anmeldung/docker-compose.override.yml -print) |
+    sed "s|^\./|worktrees/$1/|" | without_recorded_files "$1"
+  changed_files "$root" "$1" | sed 's/$/ (changed)/'
 }
 
 # ignored_files <name>, those that Git ignores, but that no script wrote
@@ -237,7 +243,7 @@ ignored_files() {
     checkout="$root/worktrees/$1/$(checkout_name "$repo")"
     [ -e "$checkout/.git" ] || continue
     git -C "$checkout" status --porcelain --ignored -- '.envrc' 'config/*.local.yml' '*.local.md' 2>/dev/null |
-      sed -n -e '/dev_only_settings\.local\.yml$/d' -e "s|^!! |  $(checkout_name "$repo"): !! |p"
+      sed -n "s|^!! |  $(checkout_name "$repo"): !! |p"
   done < <(repositories)
 }
 
@@ -257,9 +263,11 @@ unsaved_files() {
   if is_deleted "$1"; then
     remaining_files "$1" | sed 's/^/  /'
   else
-    "$own_root/bin/worktree" _unsaved "$1"
-    ignored_files "$1"
+    { "$own_root/bin/worktree" _unsaved "$1"; ignored_files "$1"; } |
+      sed "s|^  \([^:]*\): !! |worktrees/$1/\1/|" | without_recorded_files "$1" |
+      sed "s|^worktrees/$1/\([^/]*\)/|  \1: !! |"
     other_files "$1" | sed 's/^/  /'
+    changed_files "$root" "$1" | sed -e "s|^worktrees/$1/|  |" -e 's/$/ (changed)/'
   fi
 }
 
@@ -371,6 +379,7 @@ remove_worktree() {
   # Without it, bin/worktree does not use docker compose
   rm -f "$root/worktrees/$1/docker-compose.yml"
   remove_rest "$1"
+  delete_recorded_files "$root" "$1"
   # It also deletes the database that bin/worktree run created, so call it without the directory too
   mkdir -p "$root/worktrees/$1"
   "$own_root/bin/worktree" remove "$1" --force && return

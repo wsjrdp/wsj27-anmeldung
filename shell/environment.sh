@@ -49,3 +49,8 @@ env_dirs() {
     [ ! -e "$compose_file" ] || dirname "$compose_file"
   done
 }
+
+# components_file <main checkout> <directory of the environment>, describes its components and web pages
+components_file() {
+  if [ "$1" = "$2" ]; then echo "$1/docker/components.json"; else echo "$2/wsj27-anmeldung/docker/components.json"; fi
+}
