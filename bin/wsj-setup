@@ -46,7 +46,9 @@ activates the local dev overrides and builds the docker images. You can run it a
               only for a new worktree: main (the default), wt=<name> or
               env=<number>. The new branches start at the commits that are
               checked out there. The database, the overrides and their settings
-              are copied. With --no-build, the database gets the seed data
+              are copied, and the files in shell/components.yml, for example the
+              credentials of the wagon for development. With --no-build, the
+              database gets the seed data
   --dev-env-id <number>
               the number of the environment, 0 to 6. Writes it to .env, with
               all ports increased by the number * 10000. With "auto", an
@@ -958,6 +960,51 @@ install_tools() {
     report WARN "not all tools are installed. To try it again, run: wsj install-tools"
 }
 
+# update_components <checkout of this repository> <directory of the environment>
+update_components() {
+  # The branch of a worktree can be older
+  [ -x "$1/bin/wsj-update-components" ] || return 0
+  update_program=$(CDPATH='' cd "$1" && pwd -P)/bin/wsj-update-components
+  updated=$(cd "$2" && "$update_program" 2>&1) || {
+    report WARN "docker/components.json is not up to date: $updated"
+    return 0
+  }
+  report OK "$1/docker/components.json fits to $env_file"
+}
+
+# record_generated_files <files...>, but not those that somebody changed before this setup
+record_generated_files() {
+  for file in "$@"; do
+    [ -f "$file" ] || continue
+    if ! printf '%s\n' "$changed_before" | grep -qxF -e "$file"; then
+      record_checksums "$PWD" "${worktree:-main}" "$file"
+    fi
+  done
+}
+
+# copy_component_files, those of shell/components.yml that git ignores in the new worktree
+copy_component_files() {
+  components=$directory/wsj27-anmeldung/shell/components.yml
+  [ -e "$components" ] || return 0
+  yq=$directory/wsj27-anmeldung/.bin/yq
+  [ -x "$yq" ] || yq=$(command -v yq) || {
+    report SKIP "copy of the files in $components: yq is not installed"
+    return 0
+  }
+  "$yq" '.[].copy.files[]' "$components" | while read -r file; do
+    if [ ! -e "$from/$file" ] || [ -e "$directory/$file" ]; then
+      continue
+    elif ! git -C "$directory/${file%%/*}" check-ignore -q "${file#*/}"; then
+      report SKIP "copy of $file: git does not ignore it in this branch"
+    else
+      mkdir -p "$(dirname "$directory/$file")"
+      cp -Rp "$from/$file" "$directory/$file"
+      find "$directory/$file" -type f | while read -r copy; do record_checksums "$PWD" "$worktree" "$copy"; done
+      report ADD "$directory/$file, a copy of the one in $from_name"
+    fi
+  done
+}
+
 # port <variable>, from .env or the default in docker-compose.yml
 port() {
   value=$(env_value "$1")
@@ -1174,6 +1221,8 @@ set_up_worktree() {
   select_source
   new=no settings_copied=no database_copied=no
   [ -e "$directory/$MAIN_WAGON" ] || new=yes
+  [ $new = no ] || rm -f "$(checksum_list "$PWD" "$worktree")"
+  changed_before=$(changed_files "$PWD" "$worktree")
 
   select_docker_files
   check_image_options
@@ -1195,6 +1244,7 @@ set_up_worktree() {
   write_envrc
   allow_committed_envrc "$directory/wsj27-anmeldung"
   install_tools "$directory/wsj27-anmeldung"
+  update_components "$directory/wsj27-anmeldung" "$directory"
   # 127.0.0.1, because the cookies of localhost belong to the main environment
   warn_about_production_config "$directory/$SCRIPTS"
   write_scripts_config "$directory/$SCRIPTS" 127.0.0.1
@@ -1203,6 +1253,7 @@ set_up_worktree() {
   echo
   if [ $new = yes ]; then
     copy_overrides
+    copy_component_files
     show_overrides
   else
     WAGON=$directory/$MAIN_WAGON
@@ -1229,6 +1280,8 @@ set_up_worktree() {
   fi
   [ $settings_copied = no ] || [ -n "$login_person" ] || check_login_person
   set_up_dev_settings
+  record_generated_files "$directory/.env" "$directory/.envrc" "$directory/docker-compose.yml" "$directory/.venv" \
+    "$directory/$SCRIPTS/config-dev.worktree.yml" "$directory/$MAIN_WAGON/$SETTINGS"
 
   compare_smtp_server_of_app "$directory"
   start_app "$PWD/$directory" 127.0.0.1 "$worktree"
@@ -1423,6 +1476,7 @@ request_offset() {
 
 # The programs of this checkout. In worktrees/<name>/wsj27-anmeldung, it is not the main one
 bin=$(CDPATH='' cd "$(dirname "$0")" && /bin/pwd -P)
+. "$bin/../shell/checksums.sh"
 
 pull=no cache=yes build=yes start=no install_tools=yes requested_offset= worktree= selected=no
 login_person= impersonate_delay= smtp_server= requested_from= db_from= seed_data=no
@@ -1567,6 +1621,7 @@ WAGON_URL=${WAGON_URL:-${github}smeky42/$WAGON.git}
 SCRIPTS_URL=${SCRIPTS_URL:-${github}smeky42/$SCRIPTS.git}
 
 add_upstream . "$UPSTREAM_URL"
+changed_before=$(changed_files "$PWD" main)
 set_env "COMPOSE_PROJECT_NAME=$(main_project)"
 # The files that the containers write must belong to the user of the host
 set_env "RAILS_UID=$(id -u)"
@@ -1603,12 +1658,14 @@ else
   show_overrides
 fi
 set_up_dev_settings
+update_components . .
 
 if [ $build = yes ]; then
   echo
   set_up_docker
 fi
 
+record_generated_files .env .venv "$SCRIPTS/config-dev.worktree.yml" "$WAGON/$SETTINGS"
 compare_smtp_server_of_app .
 start_app "$PWD" localhost main
 echo "See README.md for the next steps"

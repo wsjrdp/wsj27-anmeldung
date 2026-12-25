@@ -24,7 +24,9 @@ Show the environment of the current directory. The state is the one of the app:
 
   -a, --all       show the main environment and those of all worktrees. * is the
                   one of the current directory
-  -v, --verbose   also show the web pages of the running services
+  -v, --verbose   also show the web pages of the running components. They are
+                  unknown without docker/components.json, see
+                  wsj update-components
 EOF
 }
 
@@ -70,30 +72,21 @@ print_table() {
     }'
 }
 
-# <service>|<port in the container>|<name>|<path>|<hint>
-web_pages() {
-  cat <<'EOF'
-rails|3000|App||
-webpack|3035|Webpack|/webpack-dev-server|
-mailpit|1080|Mailpit||all sent mails
-mailcatcher|1080|Mailcatcher||all sent mails
-EOF
-}
-
-# published_port <project> <service> <port in the container>, empty if the service does not run
-published_port() {
-  sed -n "s/^$1|$2|.*127\.0\.0\.1:\([0-9]*\)->$3\/tcp.*/\1/p" <<<"$containers" | head -n 1
-}
-
-# web_page_rows <directory of the environment> <host>
+# web_page_rows <directory of the environment>, the pages of the selected components that run
 web_page_rows() {
-  local project service port name path hint published
+  local file project port name url text
+  file="$(components_file "$root" "$1")"
   project="$(project_name "$1")"
-  while IFS='|' read -r service port name path hint; do
-    published="$(published_port "$project" "$service" "$port")"
-    [ -n "$published" ] || continue
-    echo "|  $name||http://$2:$published$path|$hint"
-  done < <(web_pages)
+  if [ ! -e "$file" ]; then
+    echo "|  (unknown pages)||"
+    return
+  fi
+  while IFS='|' read -r port name url text; do
+    if grep -q "^$project|.*127\.0\.0\.1:$port->" <<<"$containers"; then echo "|  $name||$url|$text"; fi
+  done < <(jq -r '
+    .components[] | select(.selected) | .pages[]
+    | [.port, .name, .url, ([(.login // empty | "\(.user) / \(.password)"), (.hint // empty)] | join(", "))]
+    | join("|")' "$file")
 }
 
 all=no verbose=no
@@ -124,7 +117,7 @@ environment_rows() {
     number="$(env_number "$dir")"
     port="$(env_value "$dir" DEV_RAILS_PORT)"
     echo "$mark|$name|${number:--}|http://$host:${port:-3000}|$(state "$dir")"
-    if [ $verbose = yes ]; then web_page_rows "$dir" "$host"; fi
+    if [ $verbose = yes ]; then web_page_rows "$dir"; fi
   done < <(if [ $all = yes ]; then env_dirs "$root"; else environment_dir "$root"; fi)
 }
 

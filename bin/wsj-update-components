@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+#
+# Summary: write docker/components.json, the components and web pages of the environment
+
+set -euo pipefail
+
+own_checkout="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+source "$own_checkout/shell/environment.sh"
+source "$own_checkout/shell/checksums.sh"
+root="$(main_checkout "$own_checkout")"
+
+usage() {
+  cat <<'EOF'
+Usage: wsj update-components
+
+Writes the components of shell/components.yml with the selection and the URLs of
+the environment of the current directory. wsj setup does the same.
+
+  docker/components.json    for tools and containers
+  hitobito_wsjrdp_2027/config/wsj27_anmeldung_components.local.yml
+                            the same for the wagon
+EOF
+}
+
+fail() {
+  echo "ERROR $*" >&2
+  exit 1
+}
+
+# tool <name>, the version in .bin, or the one in the PATH
+tool() {
+  if [ -x "$own_checkout/.bin/$1" ]; then echo "$own_checkout/.bin/$1"; else command -v "$1"; fi ||
+    fail "$1 is not installed. Run: wsj install-tools"
+}
+
+# selected_components <host> <name>, reads the components as JSON
+selected_components() {
+  "$jq" --rawfile env "$dir/.env" --arg host "$1" --arg name "$2" '
+    ($env | [scan("(?m)^([A-Z_0-9]+)=[\"\u0027]?([^\"\u0027\r\n]*)") | {key: .[0], value: .[1]}] | from_entries) as $env
+    | def is_selected($component):
+        if .selection == "always" then true
+        elif .selection == "optional" then ($env.COMPOSE_PROFILES // "" | split(",") | index($component)) != null
+        elif .selection == "one_of" then
+          ($env["DEV_" + (.group | ascii_upcase | gsub("-"; "_"))] // "") as $choice
+          | if $choice == "" then .default == true else $choice == $component end
+        else error("\($component): unknown selection \(.selection)") end;
+      def with_url($component):
+        ($env[.port_env] // error("\($component): \(.port_env) is not in .env. Run: wsj setup")) as $port
+        | {name, url: "http://\($host):\($port)\(.path)", port: ($port | tonumber)} + del(.name, .port_env, .path);
+      {
+        environment: {name: $name, number: ($env.DEV_ENV_ID // "" | if . == "" then null else tonumber end)},
+        components: with_entries(.key as $component | .value |= (
+          {selected: is_selected($component)} + del(.copy, .default)
+          | .pages = [.pages[]? | with_url($component)]
+        ))
+      }'
+}
+
+# write <file>, reads its content. It keeps the inode, because a container can mount the file
+write() {
+  local content
+  content="$(cat)"
+  [ -n "$content" ] || return 1
+  if [ -e "$1" ] && [ "$(cat "$1")" = "$content" ]; then return 0; fi
+  printf '%s\n' "$content" >"$1"
+  echo "ADD   ${1#"$root"/}"
+}
+
+record() { record_checksums "$root" "$name" "${1#"$root"/}"; }
+
+case "${1:-}" in
+  "") ;;
+  -h | --help) usage; exit ;;
+  *) fail "unknown argument $1, see wsj update-components --help" ;;
+esac
+
+dir="$(environment_dir "$root")"
+name=main host=localhost
+if [ "$dir" != "$root" ]; then name="${dir##*/}" host=127.0.0.1; fi
+components_file="$(components_file "$root" "$dir")"
+source_file="${components_file%/docker/*}/shell/components.yml"
+[ -e "$source_file" ] || fail "${source_file#"$root"/} does not exist. The branch of this environment is older"
+[ -e "$dir/.env" ] || fail "${dir#"$root"/} has no .env. Run: wsj setup"
+
+jq="$(tool jq)"
+yq="$(tool yq)"
+components="$("$yq" -o=json "$source_file" | selected_components "$host" "$name")"
+write "$components_file" <<<"$components"
+record "$components_file"
+
+wagon="$dir/hitobito_wsjrdp_2027"
+wagon_file=config/wsj27_anmeldung_components.local.yml
+# An older branch of the wagon does not ignore the file
+if git -C "$wagon" check-ignore -q "$wagon_file" 2>/dev/null; then
+  {
+    echo "# Written by wsj update-components on each run, do not edit it"
+    "$yq" -p=json -o=yaml <<<"$components"
+  } | write "$wagon/$wagon_file"
+  record "$wagon/$wagon_file"
+fi

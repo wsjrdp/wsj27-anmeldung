@@ -51,6 +51,12 @@ If your working directory is under `/usr/src/app`, you are inside the container.
     checksums in `shell/tools.txt` yourself. Show the user the diff, then run `bin/wsj install-tools`.
   - Do not lower `--min-age-in-days` unless the user asks for it.
   - For a new tool, add one line for each platform to `shell/tools.txt`, and its path to `.gitignore`.
+- `shell/components.yml` describes the components with their web pages, `docker/components.json` those of one
+  environment. Tools read the JSON file at `WSJ_COMPONENTS_FILE`. For a new component or web page, change only
+  `shell/components.yml`, then run `bin/wsj update-components`. Do not edit the JSON file.
+- Under `copy` in `shell/components.yml`, only add files that git ignores, and no secrets of production.
+- If a script writes a new file that Git ignores into an environment, save its checksum with `shell/checksums.sh`. Then
+  `wsj worktree remove` does not warn about it.
 - Variables for tools on the host belong in `shell/host-env.sh`, not in `.envrc`: `wsj` uses them without direnv.
 - There are up to 7 environments, "dev 0" to "dev 6". The number is `DEV_ENV_ID` in `.env`, and all
   ports are increased by `DEV_PORT_OFFSET` = number * 10000. If the user does not name an

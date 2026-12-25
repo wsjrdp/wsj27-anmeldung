@@ -82,6 +82,9 @@ load_host_env() {
   export WSJRDP_SCRIPTS_CONFIG_DIR="$dir/wsjrdp_scripts"
   activate_python "$dir/wsjrdp_scripts/.venv"
 
+  # The components of the environment and the URLs of their pages
+  export WSJ_COMPONENTS_FILE="$(components_file "$root" "$dir")"
+
   # The commands hit and wsj, in a worktree its own version
   path_first "$root/.bin"
   if [ "$dir" != "$root" ]; then path_first "$dir/wsj27-anmeldung/.bin"; fi

@@ -3,6 +3,7 @@
 .local
 .yarnrc
 /dumps
+/docker/components.json
 /data
 /docker/rails/home/*
 !/docker/rails/home/.*rc

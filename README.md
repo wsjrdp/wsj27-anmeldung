@@ -146,6 +146,7 @@ update only some of the tools, add for example `--tool=jq` or `--tool=jq,yq`.
 | `wsj db console` | Open `psql` in the database |
 | `wsj db copy` | [Copy a database](#copy-databases-also-from-production) |
 | `wsj worktree` | Create, list or delete a [separate environment for a feature](#separate-environment-for-a-feature) |
+| `wsj update-components` | Write the [components and web pages](#components-and-their-web-pages) of the environment to `docker/components.json` |
 | `wsj install-tools` | Install the [tools in `.bin`](#tools-in-bin) again if one is missing or has the wrong version |
 | `wsj update-tools-versions` | Write newer versions of these tools to `shell/tools.txt` |
 | `wsj agent` | Start an AI agent in its container |
@@ -273,7 +274,9 @@ wsj worktree new my-second-feature --from=wt=my-feature
 - The new branches start at the commits that are checked out there. Changes that are not committed are not
   copied. If a branch with the name exists, it is used as it is.
 - The database, the active [overrides](#local-dev-overrides) and their settings are copied, for example the
-  person of the login bypass. Uploaded files and credentials are not copied.
+  person of the login bypass. Uploaded files are not copied.
+- The files under `copy` in [shell/components.yml](#components-and-their-web-pages) are copied too: the credentials of
+  the wagon for development, `config/wsjrdp_credentials.local.yml`.
 - With [`--db-from`](#copy-databases-also-from-production), only the database comes from another place, for
   example from `prod`. With `--db-from=none`, it contains only the seed data. If the person of the login
   bypass does not exist in this database, it is set to 1.
@@ -292,6 +295,18 @@ This deletes the containers, the images, the database, the git worktrees and the
 branch with commits that are not merged stays, and branches at GitHub are never deleted. It also finds changes that were
 merged with a squash or a rebase. `prune` skips environments that run or that have files that are not
 committed. Stop agents in the environment before.
+
+`wsj setup` saves the SHA-256 checksums of the files that it copied or generated. `remove` and `prune` delete these files
+without a warning if they did not change, and warn if they did. To check them yourself, in the main checkout:
+
+```bash
+sha256sum -c .worktrees-config/checksums/my-feature.sha256    # or shasum -a 256 -c
+```
+
+`main.sha256` contains those of the main environment.
+
+For an environment that is older than this list, run `wsj setup` there once. Credentials that you copied by hand are not
+in the list, so the warning stays.
 
 Do not delete `worktrees/<name>` by hand: the containers, the database and the branches would stay. If it
 happened, `wsj worktree list` shows the environment as `deleted`, and `remove` or `prune` cleans up. For this,
@@ -451,6 +466,29 @@ or `hitobito_url` in that directory, because it applies to all environments.
 
 `COMPOSE_PROJECT_NAME` is a part of the names of the containers and of the volume with the database. Do not
 change it, otherwise docker compose creates a new, empty database.
+
+### Components and their web pages
+
+A component is a part of an environment with one or more services of docker compose, for example the app or Mailpit.
+[shell/components.yml](shell/components.yml) describes all components that an environment can have, with their web
+pages. The comment in the file explains each key. To add a component, add an entry there and its services to
+`docker-compose.yml`.
+
+`wsj setup` writes two (gitignored) files with the components of the environment. They contain the same:
+which components are selected, and the URLs of their pages.
+
+| File | For |
+| --- | --- |
+| `docker/components.json` | Tools on the host and containers. `wsj env -v` reads it |
+| `hitobito_wsjrdp_2027/config/wsj27_anmeldung_components.local.yml` | The wagon |
+
+On the host, `WSJ_COMPONENTS_FILE` contains the path of the JSON file, with direnv and in each command of `wsj`:
+
+```bash
+wsj shell bash -c 'jq -r ".components.app.pages[0].url" "$WSJ_COMPONENTS_FILE"'
+```
+
+A selected component does not have to run. `wsj env` asks docker for this.
 
 ### SMTP server
 
