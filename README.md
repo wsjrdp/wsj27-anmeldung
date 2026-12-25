@@ -295,7 +295,8 @@ wsj worktree remove my-feature    # delete one
 wsj worktree prune                # delete all merged ones, and the rest of those deleted by hand
 ```
 
-This deletes the containers, the images, the database, the git worktrees and the branches. It asks first. A
+This deletes the containers, the images, the database, the git worktrees and the branches. It lists
+what stays and what will be deleted, and asks first. A
 branch with commits that are not merged stays, and branches at GitHub are never deleted. It also finds changes that were
 merged with a squash or a rebase. `prune` skips environments that run or that have files that are not
 committed. Stop agents in the environment before.
