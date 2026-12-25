@@ -22,6 +22,7 @@ commits on top of it. The list helps to decide what to keep when we rebase onto 
 | Let wsj complete itself … | `wsj __complete <shell>` and `COMPLETE=<shell> wsj`, `shell/wsj-complete.sh`: zsh, bash and fish ask `wsj` for the completion | Never |
 | Start the environment faster … | `bin/_hit/docker/up`, the entrypoints and the health checks: `wsj up` replaces only what changed and does not wait longer than necessary. `docker/rails/webpack-dev-server.js`, `config.ru`, `webpack_service.rb`: Rails serves the last assets from the disk while webpack starts, and never compiles them itself in development. `config.ru` also releases the database connection of the start, so that the first code reload does not wait 10 s. `worker.rb` ends at once. The bootsnap cache is on a volume. The health check of postgres uses TCP, because it runs often enough to see the temporary server of the init scripts. `wsj db copy` keeps the worker stopped until Rails has migrated | Drop the part for the assets when the core uses jsbundling. Upstream pulls its images, so it does not need the part in `up` |
 | Let webpack wait for the first migrations, protect the main branches … | `docker/rails/webpack-entrypoint.sh`: without it, a new environment without a copied database shows only errors. `AGENTS.md`: agents do not commit on the default branch at GitHub and do not move it. The exceptions are the release of the wagon and the rebase onto upstream | Drop the part for webpack when the core uses jsbundling |
+| Let wsj test install missing gems … | `bin/_hit/test/env`: installs missing gems and stops at the first error. The spec commands use `bundle exec` | Never |
 
 Changes without a comment in the file:
 
@@ -29,6 +30,7 @@ Changes without a comment in the file:
 | --- | --- |
 | `.github/workflows/docker-publish.yml` (deleted) | The fork must not publish images |
 | `bin/_hit/_hit`, `bin/agent` | Select the environment by the current directory. `bin/agent` uses the image name of `docker-compose.yml` |
+| `bin/_hit/test/env` | Installs missing gems and stops at the first error. A new worktree has a copy of the gems, and Bundler can select newer versions |
 | `bin/_hit/docker/attach` | The names of the containers depend on the environment |
 | `docker/mailcatcher/Dockerfile` | Part of "Upgrade to ruby 3.3" |
 | `.ruby-version`, `.rbenv-gemsets` | Ruby and the gems of the wagon for tools on the host |

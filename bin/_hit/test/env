@@ -70,9 +70,11 @@ fi
 
 echo "Starting test env for: $HIT_TEST_ENV in $CHECKOUT ($TEST_DB_NAME)"
 
+INSTALL_MISSING_GEMS="{ bundle check >/dev/null 2>&1 || bundle install; }"
+
 # The core specs run without wagons. Bundler would remove the wagon gems from
 # the lockfile of the running app, so give it copies.
-CORE_BUNDLE_SETUP="cp Gemfile /tmp/Gemfile && cp Gemfile.local.lock /tmp/Gemfile.lock"
+CORE_BUNDLE_SETUP="cp Gemfile /tmp/Gemfile && cp Gemfile.local.lock /tmp/Gemfile.lock && $INSTALL_MISSING_GEMS"
 
 apply_core_db_migrations() {
   docker compose --project-directory "$HIT_ROOT_DIR" run --rm \
@@ -97,7 +99,7 @@ if [[ "$HIT_TEST_ENV" == "core" ]]; then
   BUNDLE_SETUP="$CORE_BUNDLE_SETUP"
   BUNDLE_GEMFILE=/tmp/Gemfile
 else
-  apply_core_db_migrations
+  apply_core_db_migrations || exit 1
   # Bundler on linux does not add the gems of macOS to the lockfile, so add
   # them on the host. Only host-side `bundle exec` needs them.
   WAGON_DIR="$HIT_MAIN_DIR${CHECKOUT#/usr/src/app}/hitobito_$HIT_TEST_ENV"
@@ -109,7 +111,7 @@ else
   # Runs in the wagon, so the lockfile of the app stays unchanged
   PREPARE_RAILS_SPEC_CMD="rake app:wagon:migrate"
   WORKDIR="$CHECKOUT/hitobito_$HIT_TEST_ENV"
-  BUNDLE_SETUP=true
+  BUNDLE_SETUP="$INSTALL_MISSING_GEMS"
   BUNDLE_GEMFILE=Gemfile
 fi
 
@@ -125,4 +127,4 @@ docker compose --project-directory "$HIT_ROOT_DIR" run \
   -e BUNDLE_GEMFILE=$BUNDLE_GEMFILE \
   -e SKIP_INIT=1 \
   rails_test \
-  bash -l -c "$BUNDLE_SETUP; /usr/local/bin/bundle exec '$PREPARE_RAILS_SPEC_CMD'; exec bash"
+  bash -l -c "$BUNDLE_SETUP && /usr/local/bin/bundle exec '$PREPARE_RAILS_SPEC_CMD' && exec bash"

@@ -15,7 +15,7 @@ Runs the program with Ruby, the gems, Python, the PostgreSQL tools and the
 database of the current environment, also without direnv. Examples:
 
   wsj exec psql --version
-  wsj wt=foo exec bash -c 'cd hitobito_wsjrdp_2027 && rspec spec/models'
+  wsj wt=foo exec bash -c 'cd hitobito_wsjrdp_2027 && bundle exec rspec spec/models'
 USAGE
     [ $# -gt 0 ]
     exit
