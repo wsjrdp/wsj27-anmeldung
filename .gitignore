@@ -20,6 +20,7 @@
 /ose_composition_*
 /worktrees
 /.worktrees-config
+/.certs
 /wsjrdp_scripts
 /.env
 /docker-compose.override.yml

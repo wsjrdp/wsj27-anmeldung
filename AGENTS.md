@@ -43,6 +43,12 @@ If your working directory is under `/usr/src/app`, you are inside the container.
   directory of the environment. The scripts come from the checkout of this environment, or with `code=<name>`
   from another worktree.
 - `bin/` contains programs, `shell/` the files that a shell or a script sources.
+- The optional components (Keycloak, IMAP, web mail, Mailcow) are in `docker-compose.services.yml`, selected with
+  `bin/wsj setup --with=<components>`. `README.md` has their addresses and users. For a new optional component:
+  - Add it to `OPTIONAL_COMPONENTS`, `needs` and the help in `bin/wsj-setup`, with its web pages to
+    `shell/components.yml`, and to `README.md`.
+  - Its images need the same tag as the others there. Its services get a `profiles` entry. Add only those it needs.
+  - It must never send mails to the internet: the SMTP server is `mailcatcher:1025`.
 - `wsj <name>` runs `bin/wsj-<name>`. Add new commands as such a program with a line `# Summary: ...`,
   not to `bin/hit`, which belongs to upstream. `.bin/` contains only the links for the `PATH`, and the
   tools of `shell/tools.txt`.

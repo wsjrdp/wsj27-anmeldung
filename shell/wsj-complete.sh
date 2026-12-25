@@ -58,7 +58,23 @@ options_of() {
 }
 
 tool_names() { sed -n '/^#/!s/|.*//p' "$bin/../shell/tools.txt" | sort -u; }
+
+mail_settings() { printf '%s\n' --mail-accounts=scripts --mail-accounts=none --mail-quota=none; }
+
 smtp_servers() { printf '%s\n' --smtp-server=mailpit --smtp-server=mailcatcher; }
+
+# --with takes a list, so these continue the list in the current word
+optional_components() {
+  local chosen=--with= component
+  case "$current" in --with=*,*) chosen="${current%,*}," ;; esac
+  for component in $(sed -n 's/^OPTIONAL_COMPONENTS="\(.*\)"$/\1/p' "$bin/wsj-setup") none; do
+    case ",${chosen#--with=}" in
+      *",$component,"*) ;;
+      ,?*) if [ $component != none ]; then echo "$chosen$component"; fi ;;
+      *) echo "$chosen$component" ;;
+    esac
+  done
+}
 
 worktree_candidates() {
   case "${1:-}" in
@@ -74,6 +90,8 @@ COMMANDS
       printf '%s\n' --start --db-from --from
       environments | sed 's/^/--from=/'
       smtp_servers
+      mail_settings
+      optional_components
       ;;
     remove) "$bin/wsj-worktree" _names 2>/dev/null ;;
     prune) echo --dry-run ;;
@@ -101,7 +119,7 @@ candidates() {
     rails) printf '%s\n' attach bash console logs routes seed ;;
     update-tools-versions) options_of update-tools-versions; tool_names | sed 's/^/--tool=/' ;;
     env | up) options_of "$1" ;;
-    setup) options_of setup; smtp_servers ;;
+    setup) options_of setup; smtp_servers; mail_settings; optional_components ;;
     shell) for name in bash zsh fish ksh; do if command -v "$name" >/dev/null; then echo "$name"; fi; done ;;
   esac
 }

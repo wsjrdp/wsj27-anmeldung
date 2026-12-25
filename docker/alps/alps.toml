@@ -1,0 +1,27 @@
+[server]
+addr = ":8000"
+master_user_separator = "*"
+dav_allow_private_servers = true
+# Ten years without activity, and no limit with activity
+session_minutes = 5256000
+absolute_session_hours = -1
+
+[server.rate_limit]
+enabled = false
+
+[logging]
+output = "stderr"
+
+[provider]
+type = "imap"
+
+[provider.imap]
+server = "imap://dovecot:143"
+
+[smtp]
+server = "smtp+insecure://mailcatcher:1025"
+
+[plugin.managesieve]
+enabled = false
+[plugin.password]
+enabled = false

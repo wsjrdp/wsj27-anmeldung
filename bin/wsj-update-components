@@ -63,6 +63,8 @@ write() {
   [ -n "$content" ] || return 1
   if [ -e "$1" ] && [ "$(cat "$1")" = "$content" ]; then return 0; fi
   printf '%s\n' "$content" >"$1"
+  # The users in the containers are different
+  chmod go+r "$1"
   echo "ADD   ${1#"$root"/}"
 }
 

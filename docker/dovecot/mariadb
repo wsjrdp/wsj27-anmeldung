@@ -1,0 +1,6 @@
+#!/bin/sh
+# Answers the start script of Mailcow if there is no database
+case "$*" in
+  *db_schema*) cat /db-version ;;
+  *"'OK'"*) echo OK ;;
+esac

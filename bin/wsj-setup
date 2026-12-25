@@ -25,8 +25,15 @@ EXTERNAL_VOLUMES="hitobito_bundle hitobito_yarn_cache"
 DEV_DATABASE=hitobito_development
 # The first version that follows a .venv file (PEP 832)
 UV_MIN_VERSION=0.13.17
+# The optional components
+OPTIONAL_COMPONENTS="keycloak dovecot mailcow sogo"
+CERTS=.certs
+# Clients accept the certificate only for these names
+CERT_NAMES="localhost mailcatcher mailpit dovecot mailcow"
 # The highest port is 65535, so there is no environment 7
 MAX_ENV_ID=6
+# This mailbox always exists
+DEV_MAILBOX=dev@wsj.test
 
 usage() {
   cat <<EOF
@@ -64,6 +71,26 @@ activates the local dev overrides and builds the docker images. You can run it a
   --smtp-server <name>
               the server that gets the mails of the app and shows them:
               mailpit (the default) or mailcatcher. Both use the same ports
+  --with <components>
+              the optional components of this environment, separated by commas.
+              A component adds those that it needs. The choice replaces the
+              last one and stays until the next --with. "none" removes all
+              optional components, but keeps their data:
+                keycloak        login server with the realm WSJ_development
+                dovecot         IMAP server, accepts each address and password.
+                                With Alps, a web mail client
+                mailcow         Mailcow with its API and web pages, needs dovecot.
+                                If keycloak is selected too, Mailcow uses its login
+                sogo            web mail client and calendar of Mailcow, needs mailcow
+  --mail-accounts <addresses>
+              the mailboxes in dovecot and Mailcow, separated by commas. Their
+              password is "dev". "scripts" stands for the mail_accounts in
+              config-dev.yml of the scripts and is the default. The mailbox
+              dev@wsj.test always exists. A mailbox that is no longer in the
+              list is not deleted
+  --mail-quota <MB>
+              the limit of each mailbox, or "none" for no limit (the default). A
+              change applies to all mailboxes
   --db-from <source>
               replace the development database with a copy of <source>: prod,
               wt=<name>, env=<number>, dir=<path> or file=<path>, like in
@@ -211,6 +238,135 @@ set_smtp_server() {
   report OK "the SMTP server is $smtp_server"
 }
 
+# needs <component>, the components that it needs
+needs() {
+  case "$1" in
+    mailcow) echo dovecot ;;
+    sogo) echo mailcow ;;
+  esac
+}
+
+# with_dependencies <component...>
+with_dependencies() {
+  for component in "$@"; do
+    echo "$component"
+    # shellcheck disable=SC2046 # one argument for each word
+    with_dependencies $(needs "$component")
+  done
+}
+
+# check_components <names, separated by commas>
+check_components() {
+  for component in $(echo "$1" | tr ',' ' '); do
+    [ "$component" != none ] || continue
+    echo " $OPTIONAL_COMPONENTS " | grep -q " $component " ||
+      fail "--with: unknown component $component. The components are: $(echo "$OPTIONAL_COMPONENTS" | sed 's/ /, /g')"
+  done
+}
+
+has_optional_components() { [ -e "$docker_files/docker-compose.services.yml" ]; }
+
+check_optional_components() {
+  [ -n "$with" ] && [ "$with" != none ] || return 0
+  has_optional_components ||
+    fail "$docker_files has no docker-compose.services.yml, so --with does not work. Update the branch of wsj27-anmeldung"
+}
+
+# Write the optional components to $env_file. Without --with, they stay as they are
+set_optional_components() {
+  # The branch of the worktree can be older than the source
+  check_optional_components
+  has_optional_components || return 0
+  if [ -n "$worktree" ] && ! has_own_docker_files; then
+    [ -z "$with" ] || [ "$with" = none ] ||
+      fail "--with does not work here: the branch of wsj27-anmeldung has no docker-compose.worktree.yml. Update it"
+    return 0
+  fi
+  [ -n "$with" ] || with=$(env_value DEV_SERVICES)
+  [ "$with" != none ] || with=
+  # shellcheck disable=SC2046 # one argument for each word
+  selected_components=$(with_dependencies $(echo "$with" | tr ',' ' '))
+  profiles=
+  for component in $OPTIONAL_COMPONENTS; do
+    if echo "$selected_components" | grep -qxF "$component"; then profiles="$profiles${profiles:+,}$component"; fi
+  done
+  put_env "DEV_SERVICES=$with" "COMPOSE_PROFILES=$profiles"
+  # The users in the containers are different, and git creates the files with the umask of the user
+  for service in alps dovecot keycloak mailcow menu webmail; do
+    chmod -R go+rX "$docker_files/docker/$service"
+  done
+  report OK "the optional components are ${profiles:-none}"
+}
+
+# check_mail_accounts <addresses, separated by commas>
+check_mail_accounts() {
+  for account in $(echo "$1" | tr ',' ' '); do
+    case "$account" in
+      scripts | none) ;;
+      *[!a-z0-9@._+-]* | *@*@* | @* | *@ | *@.* | *@-*) fail "--mail-accounts: $account is not an address in lower case" ;;
+      *@*) ;;
+      *) fail "--mail-accounts: $account is not an address. Use addresses, scripts or none" ;;
+    esac
+  done
+}
+
+# mail_accounts_of_scripts <directory of the scripts>
+mail_accounts_of_scripts() {
+  sed -n "/^mail_accounts:/,/^[^ #]/s/^ \{1,\}[\"']\{0,1\}\([A-Za-z0-9._+-]*@[A-Za-z0-9.-]*\)[\"']\{0,1\} *:.*/\1/p" \
+    "$1/config-dev.yml" 2>/dev/null | tr '[:upper:]' '[:lower:]'
+}
+
+# mailboxes_of <--mail-accounts> <directory of the scripts>
+mailboxes_of() {
+  {
+    echo "$DEV_MAILBOX"
+    for account in $(echo "$1" | tr ',' ' '); do
+      case "$account" in
+        scripts) mail_accounts_of_scripts "$2" ;;
+        none) ;;
+        *) echo "$account" ;;
+      esac
+    done
+  } | awk '!seen[$0]++' | paste -sd , -
+}
+
+# set_mail_settings <directory of the scripts>. Without an option, they stay as they are
+set_mail_settings() {
+  if ! uses_component dovecot; then
+    [ -z "$mail_accounts$mail_quota" ] ||
+      report SKIP "--mail-accounts and --mail-quota: this environment has no dovecot, see --with"
+    return 0
+  fi
+  mail_accounts=${mail_accounts:-$(env_value DEV_MAIL_ACCOUNTS)}
+  mail_accounts=${mail_accounts:-scripts}
+  mail_quota=${mail_quota:-$(env_value DEV_MAIL_QUOTA)}
+  mailboxes=$(mailboxes_of "$mail_accounts" "$1")
+  put_env "DEV_MAIL_ACCOUNTS=$mail_accounts" "DEV_MAILBOXES=$mailboxes" "DEV_MAIL_QUOTA=${mail_quota:-0}"
+  report OK "the mailboxes are $(echo "$mailboxes" | sed 's/,/, /g')"
+  if [ "${mail_quota:-0}" = 0 ]; then
+    report OK "the mailboxes have no limit"
+  else
+    report OK "the limit of a mailbox is $mail_quota MB"
+  fi
+}
+
+# remove_unselected_services <directory of the environment>. docker compose ignores the containers of services
+# that are not in COMPOSE_PROFILES, so they would run on
+remove_unselected_services() {
+  has_optional_components || return 0
+  active=$(compose_in "$1" config --services)
+  unselected=
+  for service in $(sed -n '/^services:/,/^[a-rt-z]/s/^  \([a-z-]*\):$/\1/p' "$docker_files/docker-compose.services.yml"); do
+    if echo "$active" | grep -qxF "$service"; then continue; fi
+    if [ -n "$(compose_in "$1" --profile '*' ps -aq "$service" 2>/dev/null)" ]; then
+      unselected="$unselected $service"
+    fi
+  done
+  [ -n "$unselected" ] || return 0
+  # shellcheck disable=SC2086 # one argument for each service
+  run_quietly ADD "removal of the containers of$unselected" compose_in "$1" --profile '*' rm --stop --force $unselected
+}
+
 # compare_smtp_server_of_app <directory of the environment>
 compare_smtp_server_of_app() {
   [ $start = no ] || return 0
@@ -280,9 +436,10 @@ check_image_options() {
     "main environment. To update them, use --worktree=main"
 }
 
-# Lines like DEV_RAILS_PORT=13000: the default ports of docker-compose.yml plus the offset
+# Lines like DEV_RAILS_PORT=13000: the default ports of the compose files plus the offset
 ports_with_offset() {
-  sed -n 's/.*\${\(DEV_[A-Z_]*_PORT\):-\([0-9][0-9]*\)}.*/\1 \2/p' "$docker_files/docker-compose.yml" | sort -u |
+  cat "$docker_files/docker-compose.yml" "$docker_files/docker-compose.services.yml" 2>/dev/null |
+    sed -n 's/.*\${\(DEV_[A-Z_]*_PORT\):-\([0-9][0-9]*\)}.*/\1 \2/p' | sort -u |
     while read -r name port; do
       echo "$name=$((port + $1))"
     done
@@ -630,7 +787,7 @@ built_services() {
 base_images() {
   built_services "$1" | while IFS="$tab" read -r _ _ context; do
     ruby_version=$(sed -n 's/^ARG RUBY_VERSION="\(.*\)"$/\1/p' "$context/Dockerfile")
-    sed -n "s/^FROM \([^ ]*\).*/\1/p" "$context/Dockerfile" |
+    awk '$1 == "FROM" { if ($2 != "scratch" && !($2 in stages)) print $2; stages[$4] }' "$context/Dockerfile" |
       sed "s/\${RUBY_VERSION}/$ruby_version/"
   done
   compose_in "$1" config --images | grep -v "^$IMAGE_PREFIX/"
@@ -687,6 +844,64 @@ source_bundle_volume() (
     echo hitobito_bundle
   fi
 )
+
+# make_certificates <directory>. Nobody can sign another certificate, because the key of the CA is not kept
+make_certificates() {
+  names=$(printf 'DNS:%s,' $CERT_NAMES)
+  constraints=$(printf 'permitted;DNS:%s,' $CERT_NAMES)
+  # shellcheck disable=SC2016 # the shell in the container expands it
+  docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$PWD/$1:/certs" --workdir /certs \
+    --env "CA_NAME=WSJ27 development CA ($(main_project))" --env "NAMES=${names}IP:127.0.0.1" \
+    --env "CONSTRAINTS=critical,${constraints}permitted;IP:127.0.0.1/255.255.255.255" \
+    --entrypoint sh "$2" -euc '
+      ca_key=$(mktemp)
+      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 800 -subj "/CN=$CA_NAME" \
+        -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
+        -addext "nameConstraints=$CONSTRAINTS" -keyout "$ca_key" -out ca.pem
+      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 800 -subj /CN=localhost \
+        -addext basicConstraints=critical,CA:FALSE -addext keyUsage=critical,digitalSignature \
+        -addext extendedKeyUsage=serverAuth -addext "subjectAltName=$NAMES" \
+        -CA ca.pem -CAkey "$ca_key" -keyout server.key -out server.pem
+      # The users in the containers are different
+      chmod 644 server.key
+      # OpenSSL finds a CA in a directory by this name
+      cp ca.pem "$(openssl x509 -noout -subject_hash -in ca.pem).0"'
+}
+
+certificates_are_valid() {
+  [ -e "$CERTS/server.pem" ] || return 1
+  docker run --rm --network none --volume "$PWD/$CERTS:/certs:ro" --entrypoint sh "$1" -euc '
+    openssl x509 -noout -checkend 2592000 -in /certs/server.pem
+    text=$(openssl x509 -noout -ext subjectAltName -in /certs/server.pem)
+    for name; do echo "$text" | grep -q "DNS:$name\>"; done' sh $CERT_NAMES >/dev/null 2>&1
+}
+
+# set_up_certificates <directory of the environment>. All environments use the same ones, so that a user has to
+# trust only one CA
+set_up_certificates() {
+  own_certs=$docker_files/docker/certs
+  [ -d "$own_certs" ] || return 0
+  image=$(compose_in "$1" config --images rails | grep -m 1 "^$IMAGE_PREFIX/rails")
+  if certificates_are_valid "$image"; then
+    report OK "the certificates in $CERTS are valid"
+  else
+    new_certs=$CERTS.new
+    rm -rf "$new_certs"
+    mkdir -p "$new_certs"
+    echo '*' >"$new_certs/.gitignore"
+    run_quietly ADD "certificates in $CERTS" make_certificates "$new_certs" "$image"
+    rm -rf "$CERTS"
+    mv "$new_certs" "$CERTS"
+  fi
+  if ! cmp -s "$CERTS/server.pem" "$own_certs/server.pem"; then
+    rm -f "${own_certs:?}"/*
+    cp "$CERTS"/* "$own_certs/"
+    chmod 755 "$own_certs"
+    chmod 644 "$own_certs"/*
+    report ADD "copy of the certificates in $own_certs"
+  fi
+  put_env DEV_TLS=1
+}
 
 # copy_gems <directory of the environment>, so that the first start does not install all of them. Only once:
 # later, the environment can need other gems. An interrupted copy is repeated
@@ -1019,6 +1234,37 @@ warn_about_production_config() {
   report "" "Move the file to ~/.config/wsjrdp_scripts/config-prod.yml"
 }
 
+uses_component() { echo ",$(env_value COMPOSE_PROFILES)," | grep -q ",$1,"; }
+
+# scripts_config_of_components <host>
+scripts_config_of_components() {
+  if uses_component keycloak; then
+    cat <<EOF
+keycloak_url: http://$1:$(port DEV_KEYCLOAK_PORT)
+keycloak_admin: admin
+keycloak_admin_password: admin
+keycloak_user_realm: master
+keycloak_realm: WSJ_development
+EOF
+  fi
+  if uses_component dovecot; then
+    cat <<EOF
+imap_server: localhost
+imap_port: $(port DEV_IMAP_PORT)
+mail_accounts:
+EOF
+    for mailbox in $(env_value DEV_MAILBOXES | tr ',' ' '); do
+      echo "  $mailbox: {imap_username: $mailbox, imap_password: dev}"
+    done
+  fi
+  if uses_component mailcow; then
+    cat <<EOF
+mail_api_url: http://$1:$(port DEV_MAILCOW_PORT)
+mail_api_key: $(sed -n 's/^API_KEY=//p' "$docker_files/docker/mailcow/mailcow.env")
+EOF
+  fi
+}
+
 # write_scripts_config <directory of the scripts> <host of the app>. The file always follows .env, so
 # an old version is replaced
 write_scripts_config() {
@@ -1028,6 +1274,9 @@ write_scripts_config() {
 db_port: $(port DEV_POSTGRES_PORT)
 smtp_port: $(port DEV_SMTP_PORT)
 hitobito_url: http://$2:$(port DEV_RAILS_PORT)"
+  components_content=$(scripts_config_of_components "$2")
+  [ -z "$components_content" ] || content="$content
+$components_content"
   if [ ! -e "$config" ]; then
     state="ADD $config"
   elif [ "$(cat "$config")" = "$content" ]; then
@@ -1236,18 +1485,22 @@ set_up_worktree() {
   select_docker_files
   check_image_options
   check_smtp_server
+  check_optional_components
   mkdir -p "$directory"
   lock_env_ids
   set_ports
   unlock_env_ids
   set_env "COMPOSE_PROJECT_NAME=$project" "DEV_CHECKOUT=$directory" "RAILS_UID=$(id -u)"
+  # The cookies of localhost belong to the main environment
+  put_env DEV_HOST=127.0.0.1
   create_worktrees
   lock_git
   select_docker_files
-  # The branch can have services that the source does not have
+  # The branch can have components that the source does not have
   # shellcheck disable=SC2046 # one argument for each line
   set_env $(missing_settings $(ports_with_offset "$(current_offset)"))
   set_smtp_server
+  set_optional_components
   write_compose_files
   write_worktree_config
   allow_committed_envrc .
@@ -1255,7 +1508,7 @@ set_up_worktree() {
   allow_committed_envrc "$directory/wsj27-anmeldung"
   install_tools "$directory/wsj27-anmeldung"
   update_components "$directory/wsj27-anmeldung" "$directory"
-  # 127.0.0.1, because the cookies of localhost belong to the main environment
+  set_mail_settings "$directory/$SCRIPTS"
   warn_about_production_config "$directory/$SCRIPTS"
   write_scripts_config "$directory/$SCRIPTS" 127.0.0.1
   set_up_venv "$directory/$SCRIPTS" "$directory/.venv"
@@ -1273,8 +1526,10 @@ set_up_worktree() {
   if [ $build = yes ] && docker info >/dev/null 2>&1; then
     echo
     if has_own_docker_files; then
+      remove_unselected_services "$directory"
       pull_base_images "$directory"
       build_images "$directory"
+      set_up_certificates "$directory"
       copy_gems "$directory"
     fi
     set_smtp_server_version "$directory"
@@ -1329,6 +1584,7 @@ start_app() {
     echo "To start the app, run: $command up"
     printf '%s\n' "It then runs at $(link "$url")"
   fi
+  [ -z "${profiles:-}" ] || echo "The pages and users of the optional components are in README.md"
 }
 
 # compose_in <directory of the environment> <arguments...>
@@ -1456,8 +1712,10 @@ set_up_docker() {
     report SKIP "docker images: docker is not running. Start it and run this script again"
   else
     create_volumes
+    remove_unselected_services .
     pull_base_images .
     build_images .
+    set_up_certificates .
     set_smtp_server_version .
     copy_db_source .
     check_database .
@@ -1490,7 +1748,7 @@ bin=$(CDPATH='' cd "$(dirname "$0")" && /bin/pwd -P)
 . "$bin/../shell/git-lock.sh"
 
 pull=no cache=yes build=yes start=no install_tools=yes requested_offset= worktree= selected=no
-login_person= impersonate_delay= smtp_server= requested_from= db_from= seed_data=no
+login_person= impersonate_delay= smtp_server= with= mail_accounts= mail_quota= requested_from= db_from= seed_data=no
 env_file=.env docker_files=.
 while [ $# -gt 0 ]; do
   # Read --option=value like --option value
@@ -1548,6 +1806,26 @@ while [ $# -gt 0 ]; do
       esac
       shift
       ;;
+    --with)
+      [ -n "${2:-}" ] || fail "--with needs names of components or none, see --help"
+      check_components "$2"
+      with=${with:+$with,}$2
+      shift
+      ;;
+    --mail-accounts)
+      [ -n "${2:-}" ] || fail "--mail-accounts needs addresses, scripts or none"
+      check_mail_accounts "$2"
+      mail_accounts=${mail_accounts:+$mail_accounts,}$2
+      shift
+      ;;
+    --mail-quota)
+      case "${2:-}" in
+        none) mail_quota=0 ;;
+        "" | *[!0-9]* | 0?* | ???????*) fail "--mail-quota needs a number of MB up to 999999, or none" ;;
+        *) mail_quota=$2 ;;
+      esac
+      shift
+      ;;
     --from)
       [ -n "${2:-}" ] || fail "--from needs an environment: main, wt=<name> or env=<number>"
       requested_from=$2
@@ -1602,6 +1880,14 @@ if [ $start = yes ]; then
   [ $build = yes ] || fail "--no-build does not fit together with --start"
   docker info >/dev/null 2>&1 || fail "--start needs docker, but docker is not running"
 fi
+case ",$with," in
+  ,none, | ,,) ;;
+  *,none,*) fail "--with=none does not fit together with other components" ;;
+esac
+if [ -n "$with" ]; then
+  [ $build = yes ] || fail "--no-build does not fit together with --with"
+  docker info >/dev/null 2>&1 || fail "--with needs docker, but docker is not running"
+fi
 if [ -n "$db_from" ]; then
   [ $build = yes ] || fail "--no-build does not fit together with --db-from"
   docker info >/dev/null 2>&1 || fail "--db-from needs docker, but docker is not running"
@@ -1638,6 +1924,8 @@ set_env "COMPOSE_PROJECT_NAME=$(main_project)"
 set_env "RAILS_UID=$(id -u)"
 set_ports
 set_smtp_server
+check_optional_components
+set_optional_components
 allow_committed_envrc .
 install_tools .
 
@@ -1653,6 +1941,7 @@ if [ -e "$SCRIPTS/.git" ]; then
 else
   clone "$SCRIPTS_URL" "$SCRIPTS_COMITISH" "$SCRIPTS"
 fi
+set_mail_settings "$SCRIPTS"
 warn_about_production_config "$SCRIPTS"
 write_scripts_config "$SCRIPTS" localhost
 set_up_venv "$SCRIPTS" .venv

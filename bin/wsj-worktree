@@ -55,6 +55,11 @@ the first free number.
                     use this number, 1 to 6
   --smtp-server <name>
                     mailpit (the default) or mailcatcher
+  --with <components>
+                    start optional components too, for example keycloak. For the
+                    list, see wsj setup --help
+  --mail-accounts <addresses>, --mail-quota <MB>
+                    the mailboxes of these components and their limit
 
 The other options of wsj setup work too, see wsj setup --help. Example:
 

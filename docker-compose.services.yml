@@ -1,0 +1,171 @@
+# Optional components, selected with wsj setup --with=<components>. It writes the profiles to .env
+# Nothing sends mails to the internet: the SMTP server is always the one of the environment (mailcatcher)
+# The tag of an image contains the project, so that each worktree has its own
+# Docker starts the containers one after the other. With this, the app does not wait for the optional components
+x-after-the-app: &after-the-app
+  rails:
+    condition: service_started
+
+x-components: &components
+  type: bind
+  source: ./docker/components.json
+  target: /components.json
+  read_only: true
+  bind:
+    # Without the file, docker would create a directory
+    create_host_path: false
+
+services:
+  keycloak:
+    profiles: [ keycloak ]
+    depends_on: *after-the-app
+    build:
+      context: ./docker/keycloak
+    image: wsj27-anmeldung/keycloak${DEV_CHECKOUT:+:${COMPOSE_PROJECT_NAME}}
+    restart: unless-stopped
+    environment:
+      # The browser uses this address, the containers http://keycloak:8080
+      KC_HOSTNAME: http://${DEV_HOST:-localhost}:${DEV_KEYCLOAK_PORT:-3080}
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    ports:
+      - "127.0.0.1:${DEV_KEYCLOAK_PORT:-3080}:8080"
+    volumes:
+      - keycloak:/opt/keycloak/data
+      - ./docker/menu:/opt/keycloak/themes/wsj/admin/resources/menu:ro
+      - <<: *components
+        target: /opt/keycloak/themes/wsj/admin/resources/components.json
+
+  # The Dovecot of Mailcow. Without mailcow, it accepts each address and password, and needs no database
+  dovecot:
+    profiles: [ dovecot ]
+    build:
+      context: ./docker/dovecot
+    image: wsj27-anmeldung/dovecot${DEV_CHECKOUT:+:${COMPOSE_PROJECT_NAME}}
+    restart: unless-stopped
+    init: true
+    # Otherwise it waits 1 s for its processes. Its mails are safe: it writes each one to a file of its own
+    stop_signal: SIGQUIT
+    depends_on:
+      <<: *after-the-app
+      mailcow-mysql:
+        condition: service_started
+        required: false
+      redis:
+        condition: service_started
+    extra_hosts: [ "postfix:127.0.0.1", "postfix-mailcow:127.0.0.1" ]
+    env_file: ./docker/mailcow/mailcow.env
+    environment:
+      MAILCOW_SERVICE: dovecot-mailcow
+      SERVICES: ${COMPOSE_PROFILES:-}
+      MAILBOXES: ${DEV_MAILBOXES:-dev@wsj.test}
+      MAIL_QUOTA: ${DEV_MAIL_QUOTA:-0}
+    ports:
+      - "127.0.0.1:${DEV_IMAP_PORT:-1143}:143"
+      - "127.0.0.1:${DEV_IMAPS_PORT:-1993}:993"
+    volumes:
+      - ./docker/certs:/certs:ro
+      - ./docker/mailcow/dockerapi.py:/usr/local/lib/mailcow/dockerapi.py:ro
+      - mailcow_mysql_socket:/var/run/mysqld
+      - vmail:/var/vmail
+      - mail_crypt:/mail_crypt
+    networks:
+      default:
+        aliases: [ dovecot-mailcow, dockerapi ]
+
+  # The web pages and the API of Mailcow: PHP and Nginx
+  mailcow:
+    profiles: [ mailcow ]
+    build:
+      context: ./docker/mailcow/web
+    image: wsj27-anmeldung/mailcow${DEV_CHECKOUT:+:${COMPOSE_PROJECT_NAME}}
+    restart: unless-stopped
+    init: true
+    depends_on: [ mailcow-mysql, redis ]
+    # Mailcow sends some mails to Postfix. These names must not reach another computer
+    extra_hosts: [ "postfix:127.0.0.1", "postfix-mailcow:127.0.0.1" ]
+    env_file: ./docker/mailcow/mailcow.env
+    environment:
+      ENVIRONMENT_NAME: ${COMPOSE_PROJECT_NAME}
+      MAILBOXES: ${DEV_MAILBOXES:-dev@wsj.test}
+      MAIL_QUOTA: ${DEV_MAIL_QUOTA:-0}
+      # With keycloak, Mailcow uses it for the login
+      SERVICES: ${COMPOSE_PROFILES:-}
+      PUBLIC_URL: http://${DEV_HOST:-localhost}:${DEV_MAILCOW_PORT:-3090}
+      KEYCLOAK_PUBLIC_URL: http://${DEV_HOST:-localhost}:${DEV_KEYCLOAK_PORT:-3080}
+    ports:
+      - "127.0.0.1:${DEV_MAILCOW_PORT:-3090}:8000"
+    volumes:
+      - mailcow_mysql_socket:/var/run/mysqld
+      - mailcow_sogo_web:/usr/local/lib/GNUstep/SOGo/WebServerResources:ro
+      - ./docker/webmail:/web/webmail:ro
+      - ./docker/menu:/menu:ro
+      - *components
+    networks:
+      default:
+        aliases: [ nginx ]
+
+  mailcow-sogo:
+    profiles: [ sogo ]
+    build:
+      context: ./docker/mailcow/sogo
+    image: wsj27-anmeldung/mailcow-sogo${DEV_CHECKOUT:+:${COMPOSE_PROJECT_NAME}}
+    restart: unless-stopped
+    init: true
+    # Its data is in the database, and it needs 3 s to stop by itself
+    stop_signal: SIGKILL
+    depends_on: [ mailcow ]
+    env_file: ./docker/mailcow/mailcow.env
+    environment:
+      MAILCOW_SERVICE: sogo-mailcow
+      SERVICES: ${COMPOSE_PROFILES:-}
+      MAILBOXES: ${DEV_MAILBOXES:-dev@wsj.test}
+    volumes:
+      - ./docker/certs:/certs:ro
+      - ./docker/mailcow/dockerapi.py:/usr/local/lib/mailcow/dockerapi.py:ro
+      - mailcow_mysql_socket:/var/run/mysqld
+      - mailcow_sogo_web:/sogo_web
+    networks:
+      default:
+        aliases: [ sogo-mailcow ]
+
+  mailcow-mysql:
+    profiles: [ mailcow ]
+    image: mariadb:10.11
+    depends_on: *after-the-app
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: mailcow
+      MARIADB_DATABASE: mailcow
+      MARIADB_USER: mailcow
+      MARIADB_PASSWORD: mailcow
+      MARIADB_INITDB_SKIP_TZINFO: 1
+    volumes:
+      - ./docker/mailcow/mysql.cnf:/etc/mysql/conf.d/mailcow.cnf:ro
+      - mailcow_mysql_socket:/var/run/mysqld
+      - mailcow_mysql:/var/lib/mysql
+
+  alps:
+    profiles: [ dovecot ]
+    depends_on: *after-the-app
+    build:
+      context: ./docker/alps
+      additional_contexts:
+        webmail: ./docker/webmail
+    image: wsj27-anmeldung/alps${DEV_CHECKOUT:+:${COMPOSE_PROJECT_NAME}}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${DEV_ALPS_PORT:-3093}:8000"
+    volumes:
+      - ./docker/certs:/certs:ro
+      - ./docker/webmail:/webmail:ro
+      - ./docker/menu:/menu:ro
+      - *components
+    tmpfs: /tmp
+
+volumes:
+  keycloak:
+  vmail:
+  mail_crypt:
+  mailcow_mysql:
+  mailcow_mysql_socket:
+  mailcow_sogo_web:

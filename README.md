@@ -150,7 +150,7 @@ update only some of the tools, add for example `--tool=jq` or `--tool=jq,yq`.
 | `wsj install-tools` | Install the [tools in `.bin`](#tools-in-bin) again if one is missing or has the wrong version |
 | `wsj update-tools-versions` | Write newer versions of these tools to `shell/tools.txt` |
 | `wsj agent` | Start an AI agent in its container |
-| `wsj setup` | Compare the checkouts with the expected versions, install the [tools in `.bin`](#tools-in-bin), turn [overrides](#local-dev-overrides) on or off |
+| `wsj setup` | Compare the checkouts with the expected versions, install the [tools in `.bin`](#tools-in-bin), turn [overrides](#local-dev-overrides) on or off, select [optional components](#optional-components) |
 
 After `wsj up`, the pages use the CSS and JavaScript of the last run until webpack is ready, about 10 s later. If
 these files changed, the browser then reloads the page. On the very first start, the pages show an error until
@@ -337,7 +337,9 @@ Rules for these environments:
 - The environment has its own images, gems and yarn cache. The gems start as a copy, about 3 GB. All
   environments share `.claude`, `.config` and `.local` in `docker/rails/home` of the main checkout, for example
   the login of the AI agents and the history of the console.
-- The scripts use the database, SMTP server and app of their environment. Keycloak and Mailcow are not separate.
+- The scripts use the database, SMTP server and app of their environment, and its
+  [Keycloak, IMAP server and Mailcow](#optional-components) if they are selected.
+- The optional components of the main environment are not copied. Select them with `--with`.
 
 `bin/worktree <name>` and `bin/worktree run <name>` are the light variant: they use the containers of the main
 environment and a copy of its database.
@@ -461,6 +463,11 @@ These are the ports of the main environment. They are open only on `127.0.0.1`:
 | `DEV_SMTP_PORT` | 1025 | SMTP of Mailpit or Mailcatcher |
 | `DEV_POSTGRES_PORT` | 5432 | PostgreSQL |
 | `DEV_POSTGRES_PORT_2` | none | Optional second port of PostgreSQL |
+| `DEV_KEYCLOAK_PORT` | 3080 | Keycloak |
+| `DEV_IMAP_PORT` | 1143 | IMAP with STARTTLS, of Dovecot or Mailcow |
+| `DEV_IMAPS_PORT` | 1993 | IMAP with TLS, of Dovecot or Mailcow |
+| `DEV_MAILCOW_PORT` | 3090 | Web pages and API of Mailcow, and SOGo |
+| `DEV_ALPS_PORT` | 3093 | Alps, the web mail client of Dovecot |
 
 If a port is already in use, change it in `.env`. `wsj setup` keeps your value. Then run `wsj setup` and
 `wsj up` again.
@@ -496,9 +503,9 @@ wsj shell bash -c 'jq -r ".components.app.pages[0].url" "$WSJ_COMPONENTS_FILE"'
 
 A selected component does not have to run. `wsj env` asks docker for this.
 
-The app, Mailpit and Mailcatcher show a blue menu at the bottom right. Its button has the number and the name of the
-environment, for example "WSJ27 dev 1 · my-feature". It opens the web pages of the other selected components in the same
-tab, or with the icon in a new tab.
+The app, Mailpit, Mailcatcher, Alps, Mailcow and the admin console of Keycloak show a blue menu at the bottom right. Its
+button has the number and the name of the environment, for example "WSJ27 dev 1 · my-feature". It opens the web pages of
+the other selected components in the same tab, or with the icon in a new tab.
 
 - The menu can move to each corner, and it can be minimized to a small dot. A click on the dot brings it back.
 - `Hide` makes it invisible. `Ctrl+Alt+M` shows it again on each of these pages, and "Dev-Menü ein-/ausblenden" in the
@@ -530,6 +537,75 @@ wsj setup --smtp-server=mailpit && wsj up                # back to Mailpit
 - A change of the SMTP server or a restart with `wsj down` and `wsj up` deletes the received mails.
 - If the page of Mailcatcher does not show a new mail, reload it.
 - The API of Mailpit is different: `/api/v1/messages` instead of `/messages`.
+
+### Optional components
+
+An environment can also run a login server, an IMAP server with a web mail client, or Mailcow:
+
+```bash
+wsj worktree new my-feature --with=keycloak,mailcow    # in a new worktree
+wsj setup --with=dovecot && wsj up                     # in an existing environment
+wsj setup --with=none && wsj up                        # back to the app alone
+```
+
+| Component | Needs | Memory without use | Content |
+| --- | --- | --- | --- |
+| `keycloak` | | 210 MB | Keycloak with the realm `WSJ_development` and the user `dev`, password `dev` |
+| `dovecot` | | 35 MB | The IMAP server of Mailcow. The web mail client Alps shows its mailboxes. Without `mailcow`, it accepts each address with each password, and creates the mailbox |
+| `mailcow` | `dovecot` | 90 MB | Mailcow with its API and web pages. Only its mailboxes exist in `dovecot`, with their passwords. If `keycloak` is selected too, Mailcow uses its login, and the first login of a user creates the mailbox |
+| `sogo` | `mailcow` | 65 MB | SOGo, the web mail client and calendar of Mailcow |
+
+- The [ports](#environments-and-ports) are in `.env`. Keycloak runs at `DEV_KEYCLOAK_PORT`, admin pages with `admin` /
+  `admin`. Mailcow and SOGo run at `DEV_MAILCOW_PORT`, admin pages at `/admin` with `admin` / `moohoo`, API key
+  `wsj-development`. Alps runs at `DEV_ALPS_PORT`.
+- `--with` also starts the needed components. It replaces the last choice, which `wsj setup` keeps in `.env` as
+  `DEV_SERVICES`. A component that is no longer selected loses its containers, but its data stays.
+- **No component sends mails to the internet.** The web mail clients and Mailcow give all mails to the
+  [SMTP server](#smtp-server) of the environment, so look for them in Mailpit. Mails from Mailpit do not
+  arrive in the mailboxes. Mailcow has no Postfix, no spam filter and no virus scanner.
+- Alps and SOGo open each mailbox without a password: add `/?mailbox=<address>` to their
+  address, for example http://localhost:3093/?mailbox=dev@wsj.test. The address for SOGo is that of Mailcow.
+- The [blue menu](#components-and-their-web-pages) of Alps, SOGo and Mailcow also has all mailboxes. In Alps and SOGo,
+  its button shows the current one, and the link to the other one opens the same mailbox. The link to the admin pages of
+  Mailcow needs no password.
+- These web mail clients do not log out after a time without activity. In Alps, you can set such a time in
+  the settings of the mailbox. Alps opens the last
+  mailbox again after its restart, but not after a logout.
+- With IMAP, the user `<address>*dev@mailcow.local` with the password `dev` opens each mailbox, in Dovecot and in
+  Mailcow.
+- The mailboxes are `dev@wsj.test` and the `mail_accounts` in `config-dev.yml` of the scripts, password `dev`. The
+  scripts use them for their accounts. For other mailboxes, run for example
+  `wsj setup --mail-accounts=scripts,me@example.org && wsj up`. A mailbox that you remove from the list is not deleted.
+- The mailboxes have no quota. To test one, run for example `wsj setup --mail-quota=100 && wsj up` for 100 MB, and
+  `--mail-quota=none` for no quota. This changes all mailboxes. In Mailcow, you can also change one mailbox in the web
+  pages. Dovecot sends a warning to a mailbox that is 80% or 95% full, only with Mailcow.
+- The containers use the addresses `http://keycloak:8080`, `http://mailcow:8000` for the API, and `dovecot:143` for
+  IMAP. `wsj setup` writes the addresses and the API key to the config of the scripts.
+- If `wsj setup` fails during a change of the components, correct the reason and run it again, or go back with
+  `wsj setup --with=none`.
+- The admin console of Keycloak signs in as `admin` by itself, once per tab. After a logout, you can use another user.
+- The image of Keycloak contains the realm of `docker/keycloak/realm.json`. After a change of the file, run `wsj down`,
+  delete the volume of Keycloak and run `wsj setup && wsj up`.
+- On `127.0.0.1`, all environments share the cookies of Keycloak, SOGo and Alps. A login in one environment
+  can end the login in another one.
+- To delete the data of a component, run `wsj down` and delete its volumes. `docker volume ls` shows them, for example
+  `wsj27-anmeldung_keycloak`.
+
+### Certificates
+
+IMAP and the SMTP server Mailpit offer TLS, as in production. `wsj setup` creates one certificate for all environments in the (gitignored)
+directory `.certs`. The app and the web mail clients check it with `.certs/ca.pem`. The key of this certificate
+authority is deleted at once, and it is only valid for the names of our containers and `localhost`.
+
+On the host, `imaplib` and `smtplib` of Python do not check certificates by default, so the scripts work without more
+steps. For programs that check them, for example a mail client, add the authority to your system:
+
+```bash
+# macOS
+security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db .certs/ca.pem
+# Debian, Ubuntu and WSL2
+sudo cp .certs/ca.pem /usr/local/share/ca-certificates/wsj27.crt && sudo update-ca-certificates
+```
 
 ### Local dev overrides
 
