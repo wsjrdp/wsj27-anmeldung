@@ -34,6 +34,7 @@ for argument in "$@"; do
 done
 
 dir="$(environment_dir "$root")"
+if [ ! -e "$(components_file "$root" "$dir")" ]; then (cd "$dir" && "$own_root/bin/wsj-update-components"); fi
 "$own_root/bin/hit" up
 
 applied="$(applied_migrations "$dir" 2>/dev/null)" || fail "cannot read which migrations ran"

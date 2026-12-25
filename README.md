@@ -485,7 +485,7 @@ which components are selected, and the URLs of their pages.
 
 | File | For |
 | --- | --- |
-| `docker/components.json` | Tools on the host and containers. `wsj env -v` reads it |
+| `docker/components.json` | Tools on the host and containers. `wsj env -v` and the menu read it |
 | `hitobito_wsjrdp_2027/config/wsj27_anmeldung_components.local.yml` | The wagon |
 
 On the host, `WSJ_COMPONENTS_FILE` contains the path of the JSON file, with direnv and in each command of `wsj`:
@@ -495,6 +495,19 @@ wsj shell bash -c 'jq -r ".components.app.pages[0].url" "$WSJ_COMPONENTS_FILE"'
 ```
 
 A selected component does not have to run. `wsj env` asks docker for this.
+
+The app, Mailpit and Mailcatcher show a blue menu at the bottom right. Its button has the number and the name of the
+environment, for example "WSJ27 dev 1 · my-feature". It opens the web pages of the other selected components in the same
+tab, or with the icon in a new tab.
+
+- The menu can move to each corner, and it can be minimized to a small dot. A click on the dot brings it back.
+- `Hide` makes it invisible. `Ctrl+Alt+M` shows it again on each of these pages, and "Dev-Menü ein-/ausblenden" in the
+  admin menu of the app.
+- The settings are in the cookie `wsj_menu`. All environments with the same host share it, so all worktrees.
+- In the app, the menu can also show and hide the admin menu, if the person who logged in is an admin.
+
+A page can work together with the menu. Each (hidden) button with the attribute `data-wsj-menu-item` becomes an entry
+of the menu. A click on an element with `data-wsj-menu-toggle` shows or hides the menu.
 
 ### SMTP server
 
