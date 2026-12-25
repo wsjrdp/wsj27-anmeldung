@@ -29,12 +29,14 @@ commands() {
   done
 }
 
+summary_of() { sed -n 's/^# Summary: //p' "$bin/wsj-$1" | head -n 1; }
+
 usage() {
   local name
   echo "Usage: wsj [wt=<name> | env=<number>] [code=<name>] <command> [arguments]"
   echo
   commands | while read -r name; do
-    printf '  %-16s  %s\n' "$name" "$(sed -n 's/^# Summary: //p' "$bin/wsj-$name" | head -n 1)"
+    printf '  %-16s  %s\n' "$name" "$(summary_of "$name")"
   done
   cat <<'USAGE'
   help              show this help
@@ -97,6 +99,12 @@ scripts_of() {
   echo "$scripts"
 }
 
+# COMPLETE=<shell> wsj is a common interface of programs for their completion
+case "${COMPLETE:-}" in
+  "" | 0) ;;
+  *) set -- __complete "$COMPLETE" "$@"; unset COMPLETE ;;
+esac
+
 selection="" code=""
 while [[ "${1:-}" = *=* ]]; do
   case "$1" in
@@ -140,8 +148,11 @@ case "$name" in
     exec "$bin/hit" "$@"
     ;;
   -h | --help | help) usage ;;
-  # Internal, for other scripts
-  _commands) commands ;;
+  __complete)
+    shift
+    source "$bin/../shell/wsj-complete.sh"
+    complete_wsj "$@"
+    ;;
   "") usage >&2; exit 1 ;;
   *) fail "unknown command $name, see wsj help" ;;
 esac
