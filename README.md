@@ -246,7 +246,7 @@ It shows both sides and asks before it replaces a database. `--dry-run` only sho
 error, the old database stays as it was.
 
 If the app of `<to>` runs, it is restarted: the worker stops, Rails runs the missing migrations, then the worker
-starts. To prevent this, add `--no-restart`.
+starts. The command shows which migrations ran. With `--no-restart`, the app is not restarted.
 `wsj agent` does not start with a database from production or from a dump file.
 
 `wsj setup --db-from=<from>` does the same for the environment that it sets up, for example `--db-from=prod`

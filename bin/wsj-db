@@ -289,11 +289,39 @@ copy_database() {
   fi
 }
 
+# --- Migrations ---
+
+applied_migrations() {
+  query "$to" "$database" "select version from schema_migrations" | sort
+}
+
+# The name of the file, or the number if the checkout does not have it
+migration_name() {
+  local file
+  for file in "$to"/hitobito/db/migrate/"$1"_*.rb "$to"/hitobito_*/db/migrate/"$1"_*.rb; do
+    [ ! -e "$file" ] || { basename "$file" .rb; return; }
+  done
+  echo "$1"
+}
+
+# show_new_migrations <applied before>
+show_new_migrations() {
+  local applied new version
+  applied="$(applied_migrations)" || fail "cannot read which migrations ran"
+  new="$(comm -13 <(echo "$1") <(echo "$applied"))"
+  if [ -z "$new" ]; then
+    echo "No migrations were necessary"
+    return
+  fi
+  echo "Migrations that ran: $(echo "$new" | wc -l | tr -d ' ')"
+  for version in $new; do echo "  $(migration_name "$version")"; done
+}
+
 worker_stopped=no
 
 # The copy ends the connections of the app, and the tables can be different
 restart_app() {
-  local rails=no
+  local rails=no migrations
   if [ $restart = no ]; then
     echo "The app was not restarted. If it runs, pages can fail until you restart it"
     return 0
@@ -306,9 +334,13 @@ restart_app() {
     compose "$to" stop worker >/dev/null 2>&1 || fail "the worker does not stop"
   fi
   if [ $rails = yes ]; then
-    echo "Restart the app"
+    echo "Restart the app and run the missing migrations"
+    migrations="$(applied_migrations)"
     compose "$to" restart rails >/dev/null 2>&1 && wait_for_rails ||
       fail "Rails does not start. See docker compose logs rails"
+    show_new_migrations "$migrations"
+  else
+    echo "The app does not run. Missing migrations run when it starts"
   fi
   if [ $worker_stopped = yes ]; then
     compose "$to" start worker >/dev/null 2>&1 || fail "the worker does not start"

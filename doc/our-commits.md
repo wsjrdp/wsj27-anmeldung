@@ -27,6 +27,7 @@ commits on top of it. The list helps to decide what to keep when we rebase onto 
 | Install jq and yq … | `wsj setup` runs `bin/wsj-install-tools`. It installs the tools of `shell/tools.txt` to `.bin`. `bin/wsj-update-tools-versions` looks for new versions | Never |
 | Show the web pages of an environment … | `wsj env`: `-v` shows the web pages, `-a` all environments | Never |
 | Describe the components of an environment … | `shell/components.yml`, `bin/wsj-update-components`: the web pages for `wsj env`, containers and the wagon, and the files that a new worktree copies. `shell/checksums.sh`: the checksums of copied and generated files. `wsj worktree remove` and `prune` warn about these files only if they changed | Never |
+| Show the migrations that wsj db copy runs … | `bin/wsj-db`: compares the migrations in the database before and after the restart | Never |
 
 Changes without a comment in the file:
 
