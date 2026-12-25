@@ -160,6 +160,10 @@ webpack is ready. If a change of the CSS or JavaScript does not appear, look for
 `wsj down` stops a running background job. The job runs again after the next `wsj up`, a recurring job only at its
 next regular time.
 
+Rails runs the missing migrations when it starts. If the app already runs, for example during a `git pull`, `wsj up`
+shows which migrations are missing. `wsj up --migrate` restarts the app to run them. The worker starts its jobs only
+after all migrations ran.
+
 If you change the searchable attributes of a model without a migration, or copy a database from a branch with other
 ones, run `docker compose exec rails bundle exec rails search_column:build`.
 

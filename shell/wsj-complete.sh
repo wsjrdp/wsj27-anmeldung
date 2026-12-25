@@ -38,7 +38,6 @@ all_commands() {
   commands | while read -r name; do printf '%s\t%s\n' "$name" "$(summary_of "$name")"; done
   cat <<'COMMANDS'
 help	show the help
-up	start the environment
 down	stop the environment
 ps	show the containers
 rails	console, logs, bash, routes, seed
@@ -101,7 +100,7 @@ candidates() {
     db | worktree) "$1_candidates" "${@:2}" ;;
     rails) printf '%s\n' attach bash console logs routes seed ;;
     update-tools-versions) options_of update-tools-versions; tool_names | sed 's/^/--tool=/' ;;
-    env) options_of env ;;
+    env | up) options_of "$1" ;;
     setup) options_of setup; smtp_servers ;;
     shell) for name in bash zsh fish ksh; do if command -v "$name" >/dev/null; then echo "$name"; fi; done ;;
   esac

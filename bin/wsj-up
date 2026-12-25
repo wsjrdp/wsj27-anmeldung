@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+#
+# Summary: start the environment
+
+set -euo pipefail
+
+own_root="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+source "$own_root/shell/environment.sh"
+root="$(main_checkout "$own_root")"
+source "$own_root/shell/find-environment.sh"
+source "$own_root/shell/app.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: wsj up [--migrate]
+
+Start the environment of the current directory. Containers that already run stay
+as they are, if nothing changed in their setup.
+
+When Rails starts, it runs the missing migrations. If it already ran, for example
+before a git pull, this command shows which migrations are missing.
+
+  --migrate    restart the app if migrations are missing, so that they run
+EOF
+}
+
+migrate=no
+for argument in "$@"; do
+  case "$argument" in
+    --migrate) migrate=yes ;;
+    -h | --help) usage; exit ;;
+    *) fail "unknown argument $argument, see wsj up --help" ;;
+  esac
+done
+
+dir="$(environment_dir "$root")"
+"$own_root/bin/hit" up
+
+applied="$(applied_migrations "$dir" 2>/dev/null)" || fail "cannot read which migrations ran"
+missing="$(missing_migrations "$dir" "$applied")"
+if [ -z "$missing" ]; then exit; fi
+
+if [ $migrate = yes ]; then
+  trap 'warn_about_stopped_worker "$dir"' EXIT
+  trap 'exit 130' INT TERM HUP
+  restart_app "$dir"
+else
+  name=main
+  if [ "$dir" != "$root" ]; then name="${dir##*/}"; fi
+  echo
+  echo "WARNING Migrations are missing in the database: $(wc -l <<<"$missing" | tr -d ' ')"
+  sed 's/^/  /' <<<"$missing"
+  echo "To run them: wsj wt=$name up --migrate"
+fi

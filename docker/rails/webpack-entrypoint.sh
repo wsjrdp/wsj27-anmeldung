@@ -14,7 +14,7 @@ while [ ! -f ./Wagonfile ]; do
     sleep 1
 done
 
-while ! bundle check >/dev/null 2>&1; do
+while ! BUNDLE_FROZEN=true bundle check >/dev/null 2>&1; do
     echo -n "."
     sleep 1
 done

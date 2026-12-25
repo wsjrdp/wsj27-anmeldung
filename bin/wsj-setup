@@ -1306,7 +1306,7 @@ start_app() {
   url=http://$2:$(port DEV_RAILS_PORT)
   echo
   if [ $start = yes ]; then
-    (cd "$1" && "$bin/hit" up) || fail "the app does not start"
+    (cd "$1" && "$bin/wsj-up") || fail "the app does not start"
     printf '%s\n' "The app starts at $(link "$url"). The first start takes some minutes"
   else
     path=$(relative_path "$called_from" "$main_directory")
