@@ -48,6 +48,16 @@ for the larger changes.
      bin/wsj-setup --start
      ```
 
+   Add `--with=all` to one of these commands to also get the [optional components](#optional-components): Keycloak as
+   login server, an IMAP server with a web mail client, and Mailcow with SOGo. They need about 400 MB more memory.
+   For example:
+
+   ```bash
+   bin/wsj-setup --with=all --start
+   ```
+
+   You can also add or remove them later.
+
 The first start takes some minutes. Then the app runs at http://localhost:3000. A copy of the
 production database contains personal data of real people, so do not share it. The AI agents of
 `wsj agent` do not start with it. If a `config-prod.yml` is in `wsjrdp_scripts/`, `wsj setup` shows a
@@ -147,6 +157,7 @@ update only some of the tools, add for example `--tool=jq` or `--tool=jq,yq`.
 | `wsj db copy` | [Copy a database](#copy-databases-also-from-production) |
 | `wsj worktree` | Create, list or delete a [separate environment for a feature](#separate-environment-for-a-feature) |
 | `wsj update-components` | Write the [components and web pages](#components-and-their-web-pages) of the environment to `docker/components.json` |
+| `wsj update-accounts` | Apply changed [users and mailboxes](#users-and-mailboxes) to Keycloak and Mailcow, without the other steps of `wsj setup` |
 | `wsj install-tools` | Install the [tools in `.bin`](#tools-in-bin) again if one is missing or has the wrong version |
 | `wsj update-tools-versions` | Write newer versions of these tools to `shell/tools.txt` |
 | `wsj agent` | Start an AI agent in its container |
@@ -279,8 +290,7 @@ wsj worktree new my-second-feature --from=wt=my-feature
   copied. If a branch with the name exists, it is used as it is.
 - The database, the active [overrides](#local-dev-overrides) and their settings are copied, for example the
   person of the login bypass. Uploaded files are not copied.
-- The files under `copy` in [shell/components.yml](#components-and-their-web-pages) are copied too: the credentials of
-  the wagon for development, `config/wsjrdp_credentials.local.yml`.
+- The credentials of the wagon for development are copied too, see `app` in the table below.
 - With [`--db-from`](#copy-databases-also-from-production), only the database comes from another place, for
   example from `prod`. With `--db-from=none`, it contains only the seed data. If the person of the login
   bypass does not exist in this database, it is set to 1.
@@ -339,7 +349,25 @@ Rules for these environments:
   the login of the AI agents and the history of the console.
 - The scripts use the database, SMTP server and app of their environment, and its
   [Keycloak, IMAP server and Mailcow](#optional-components) if they are selected.
-- The optional components of the main environment are not copied. Select them with `--with`.
+- The [optional components](#optional-components) and their data are copied too, except the mails. Select the parts with
+  `--copy`, see below.
+
+`--copy=<parts>` selects what a new worktree copies from `--from`, for example `--copy=all` or `--copy=db,keycloak`:
+
+| Part | Content |
+| --- | --- |
+| `app` | The files under `copy` in [shell/components.yml](#components-and-their-web-pages): the credentials of the wagon for development, `config/wsjrdp_credentials.local.yml` |
+| `db` | The development database. `--db-from` takes it from another place |
+| `components` | The choice of `--with`, `--mail-accounts`, `--mail-quota` and `--smtp-server` |
+| `keycloak` | The users and settings of Keycloak |
+| `mailcow` | The mailboxes, domains and settings of Mailcow, and the calendars and contacts of SOGo |
+| `mails` | The mails in all mailboxes, and the settings of Alps |
+
+- Without `--copy`, it is everything except `mails`. `all` is everything, `none` is nothing.
+- `keycloak`, `mailcow` and `mails` also select `components`, and `mails` selects `mailcow`.
+- Options like `--with` take precedence over the copied choice. A component without a part in both
+  environments starts empty.
+- The data is a copy of the docker volumes. The services of the source pause for some seconds during the copy.
 
 `bin/worktree <name>` and `bin/worktree run <name>` are the light variant: they use the containers of the main
 environment and a copy of its database.
@@ -545,12 +573,13 @@ An environment can also run a login server, an IMAP server with a web mail clien
 ```bash
 wsj worktree new my-feature --with=keycloak,mailcow    # in a new worktree
 wsj setup --with=dovecot && wsj up                     # in an existing environment
+wsj setup --with=all && wsj up                         # all of them
 wsj setup --with=none && wsj up                        # back to the app alone
 ```
 
 | Component | Needs | Memory without use | Content |
 | --- | --- | --- | --- |
-| `keycloak` | | 210 MB | Keycloak with the realm `WSJ_development` and the user `dev`, password `dev` |
+| `keycloak` | | 210 MB | Keycloak with the realm `WSJ_development` |
 | `dovecot` | | 35 MB | The IMAP server of Mailcow. The web mail client Alps shows its mailboxes. Without `mailcow`, it accepts each address with each password, and creates the mailbox |
 | `mailcow` | `dovecot` | 90 MB | Mailcow with its API and web pages. Only its mailboxes exist in `dovecot`, with their passwords. If `keycloak` is selected too, Mailcow uses its login, and the first login of a user creates the mailbox |
 | `sogo` | `mailcow` | 65 MB | SOGo, the web mail client and calendar of Mailcow |
@@ -564,7 +593,8 @@ wsj setup --with=none && wsj up                        # back to the app alone
   [SMTP server](#smtp-server) of the environment, so look for them in Mailpit. Mails from Mailpit do not
   arrive in the mailboxes. Mailcow has no Postfix, no spam filter and no virus scanner.
 - Alps and SOGo open each mailbox without a password: add `/?mailbox=<address>` to their
-  address, for example http://localhost:3093/?mailbox=dev@wsj.test. The address for SOGo is that of Mailcow.
+  address, for example http://localhost:3093/?mailbox=anmeldung@worldscoutjamboree.de. The address for SOGo is that of
+  Mailcow.
 - The [blue menu](#components-and-their-web-pages) of Alps, SOGo and Mailcow also has all mailboxes. In Alps and SOGo,
   its button shows the current one, and the link to the other one opens the same mailbox. The link to the admin pages of
   Mailcow needs no password.
@@ -573,23 +603,60 @@ wsj setup --with=none && wsj up                        # back to the app alone
   mailbox again after its restart, but not after a logout.
 - With IMAP, the user `<address>*dev@mailcow.local` with the password `dev` opens each mailbox, in Dovecot and in
   Mailcow.
-- The mailboxes are `dev@wsj.test` and the `mail_accounts` in `config-dev.yml` of the scripts, password `dev`. The
-  scripts use them for their accounts. For other mailboxes, run for example
-  `wsj setup --mail-accounts=scripts,me@example.org && wsj up`. A mailbox that you remove from the list is not deleted.
-- The mailboxes have no quota. To test one, run for example `wsj setup --mail-quota=100 && wsj up` for 100 MB, and
-  `--mail-quota=none` for no quota. This changes all mailboxes. In Mailcow, you can also change one mailbox in the web
-  pages. Dovecot sends a warning to a mailbox that is 80% or 95% full, only with Mailcow.
+- [Users and mailboxes](#users-and-mailboxes) come from two files in `shell/`.
 - The containers use the addresses `http://keycloak:8080`, `http://mailcow:8000` for the API, and `dovecot:143` for
   IMAP. `wsj setup` writes the addresses and the API key to the config of the scripts.
 - If `wsj setup` fails during a change of the components, correct the reason and run it again, or go back with
   `wsj setup --with=none`.
 - The admin console of Keycloak signs in as `admin` by itself, once per tab. After a logout, you can use another user.
-- The image of Keycloak contains the realm of `docker/keycloak/realm.json`. After a change of the file, run `wsj down`,
-  delete the volume of Keycloak and run `wsj setup && wsj up`.
 - On `127.0.0.1`, all environments share the cookies of Keycloak, SOGo and Alps. A login in one environment
   can end the login in another one.
 - To delete the data of a component, run `wsj down` and delete its volumes. `docker volume ls` shows them, for example
   `wsj27-anmeldung_keycloak`.
+
+### Users and mailboxes
+
+`wsj setup` creates the same accounts in Keycloak, Mailcow and Dovecot. Two files describe them:
+
+| File | Content |
+| --- | --- |
+| [shell/dev-accounts.yml](shell/dev-accounts.yml) | The domains with their limits, users, mailboxes and aliases, and the password `dev` for all |
+| [shell/keycloak-config.yml](shell/keycloak-config.yml) | The realm of Keycloak: name, sender of the mails, lifespan of the access tokens, groups |
+
+For your own values, create files with the same names in `~/.config/wsjrdp_scripts`, or in
+`$XDG_CONFIG_HOME/wsjrdp_scripts`. They need only the different values and apply to all your environments, for example
+`dev-accounts.yml`:
+
+```yaml
+domains:
+  wsj.test: {max_mailboxes: 5, total_quota: 500}
+users:
+  ida.ist@ist.worldscoutjamboree.de:
+    first_name: Ida
+    last_name: Ist
+    groups: [IST]
+    mailbox: false
+    attributes: {hitobitoId: 1234}
+mailboxes:
+  info@wsj.test: {name: Info, quota: 50}
+aliases:
+  ida.ist@ist.worldscoutjamboree.de: ida@example.org
+```
+
+- After a change, run `wsj setup && wsj up`. It changes only the entries that changed in these files, so your changes in the
+  web pages stay. It deletes nothing. To start again, delete the volumes of the component.
+- All containers can read these accounts. Never use a real password.
+- **Users** log in with Keycloak, also in Mailcow. Without Keycloak, they log in to their mailbox directly. For a user that
+  you create in Keycloak yourself, the first login in Mailcow creates the mailbox. IMAP then needs the attribute
+  `mailcow_password` in Keycloak, for example `{PLAIN}dev`.
+- **Mailboxes** have no user in Keycloak. `--mail-accounts` adds more to one environment, by default the `mail_accounts` in
+  `config-dev.yml` of the scripts: `wsj setup --mail-accounts=scripts,me@example.org && wsj up`.
+- **Quotas**: the value of the mailbox, then `--mail-quota`, for example `wsj setup --mail-quota=100` for 100 MB, then
+  the default of the domain. Dovecot sends a warning to a mailbox that is 80% or 95% full, only with Mailcow.
+- **Domains and aliases** exist only in Mailcow. If a limit is lower than the current use, Mailcow keeps the old limit, and
+  `wsj setup` shows the reason. The scripts create mailboxes and aliases for the roles in the domains
+  `units`, `ist` and `bmt.worldscoutjamboree.de`.
+- `admin` in Keycloak belongs to the realm `master`. The service account of Mailcow always exists.
 
 ### Certificates
 

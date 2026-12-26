@@ -10,7 +10,7 @@ ENV JAVA_OPTS="-XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xms64m -Xmx256m -XX:Max
 # Browsers show changes of a theme after a minute. The gzip files in the volume would never change
 ENV KC_SPI_THEME__DEFAULT=wsj KC_SPI_THEME__WELCOME_THEME=keycloak KC_SPI_THEME__STATIC_MAX_AGE=60 KC_SPI_RESOURCE_ENCODING__GZIP__ENABLED=false
 COPY --chown=keycloak theme /opt/keycloak/themes/wsj
-COPY prepare.sh realm.json /tmp/
+COPY prepare.sh /tmp/
 RUN /opt/keycloak/bin/kc.sh build --db=dev-file && bash /tmp/prepare.sh
 
 # Without the relocation, the archive needs 70 MB less memory

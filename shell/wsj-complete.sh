@@ -63,14 +63,18 @@ mail_settings() { printf '%s\n' --mail-accounts=scripts --mail-accounts=none --m
 
 smtp_servers() { printf '%s\n' --smtp-server=mailpit --smtp-server=mailcatcher; }
 
+copy_parts() {
+  sed -n 's/^COPY_PARTS="\(.*\)"$/\1 all none/p' "$bin/wsj-setup" | tr ' ' '\n' | sed 's/^/--copy=/'
+}
+
 # --with takes a list, so these continue the list in the current word
 optional_components() {
   local chosen=--with= component
   case "$current" in --with=*,*) chosen="${current%,*}," ;; esac
-  for component in $(sed -n 's/^OPTIONAL_COMPONENTS="\(.*\)"$/\1/p' "$bin/wsj-setup") none; do
+  for component in $(sed -n 's/^OPTIONAL_COMPONENTS="\(.*\)"$/\1/p' "$bin/wsj-setup") all none; do
     case ",${chosen#--with=}" in
       *",$component,"*) ;;
-      ,?*) if [ $component != none ]; then echo "$chosen$component"; fi ;;
+      ,?*) case $component in all | none) ;; *) echo "$chosen$component" ;; esac ;;
       *) echo "$chosen$component" ;;
     esac
   done
@@ -91,6 +95,7 @@ COMMANDS
       environments | sed 's/^/--from=/'
       smtp_servers
       mail_settings
+      copy_parts
       optional_components
       ;;
     remove) "$bin/wsj-worktree" _names 2>/dev/null ;;

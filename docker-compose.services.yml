@@ -57,8 +57,9 @@ services:
     environment:
       MAILCOW_SERVICE: dovecot-mailcow
       SERVICES: ${COMPOSE_PROFILES:-}
-      MAILBOXES: ${DEV_MAILBOXES:-dev@wsj.test}
-      MAIL_QUOTA: ${DEV_MAIL_QUOTA:-0}
+      MAILBOXES: ${DEV_MAILBOXES:-}
+      # In MB, * is the default
+      MAIL_QUOTAS: ${DEV_MAIL_QUOTAS:-*=0}
     ports:
       - "127.0.0.1:${DEV_IMAP_PORT:-1143}:143"
       - "127.0.0.1:${DEV_IMAPS_PORT:-1993}:993"
@@ -86,11 +87,10 @@ services:
     env_file: ./docker/mailcow/mailcow.env
     environment:
       ENVIRONMENT_NAME: ${COMPOSE_PROJECT_NAME}
-      MAILBOXES: ${DEV_MAILBOXES:-dev@wsj.test}
-      MAIL_QUOTA: ${DEV_MAIL_QUOTA:-0}
       # With keycloak, Mailcow uses it for the login
       SERVICES: ${COMPOSE_PROFILES:-}
       PUBLIC_URL: http://${DEV_HOST:-localhost}:${DEV_MAILCOW_PORT:-3090}
+      KEYCLOAK_REALM: ${DEV_KEYCLOAK_REALM:-WSJ_development}
       KEYCLOAK_PUBLIC_URL: http://${DEV_HOST:-localhost}:${DEV_KEYCLOAK_PORT:-3080}
     ports:
       - "127.0.0.1:${DEV_MAILCOW_PORT:-3090}:8000"
@@ -100,6 +100,12 @@ services:
       - ./docker/webmail:/web/webmail:ro
       - ./docker/menu:/menu:ro
       - *components
+      - type: bind
+        source: ./docker/accounts.json
+        target: /accounts.json
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       default:
         aliases: [ nginx ]
@@ -118,7 +124,7 @@ services:
     environment:
       MAILCOW_SERVICE: sogo-mailcow
       SERVICES: ${COMPOSE_PROFILES:-}
-      MAILBOXES: ${DEV_MAILBOXES:-dev@wsj.test}
+      DOMAINS: ${DEV_MAIL_DOMAINS:-worldscoutjamboree.de}
     volumes:
       - ./docker/certs:/certs:ro
       - ./docker/mailcow/dockerapi.py:/usr/local/lib/mailcow/dockerapi.py:ro

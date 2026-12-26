@@ -11,7 +11,8 @@ esac
 
 export PATH="/without-mailcow:$PATH"
 cp /without-mailcow/dovecot.conf /etc/dovecot/dovecot.conf
-printf 'plugin {\n  quota_vsizes = yes\n  quota_rule = *:storage=%sM\n}\n' "$MAIL_QUOTA" > /etc/dovecot/quota.conf
+printf 'plugin {\n  quota_vsizes = yes\n  quota_rule = *:storage=%sM\n}\n' "$(echo "$MAIL_QUOTAS" | sed 's/^\*=\([0-9]*\).*/\1/')" > /etc/dovecot/quota.conf
+echo "$MAIL_QUOTAS" | tr ',' '\n' | sed 1d > /etc/dovecot/quotas
 for mailbox in $(echo "$MAILBOXES" | tr ',' ' '); do
   install -d -o vmail -g vmail "/var/vmail/${mailbox#*@}" "/var/vmail/${mailbox#*@}/${mailbox%@*}"
 done

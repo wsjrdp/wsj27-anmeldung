@@ -1,5 +1,5 @@
 # SOGo reads the domains only at the start, so it waits for the first ones
-domains=$(tr ',' '\n' <<< "$MAILBOXES" | sed 's/.*@//' | sort -u)
+domains=$(tr ',' '\n' <<< "$DOMAINS" | sort -u)
 for _ in {1..300}; do
   existing=$(mariadb --skip-ssl --socket=/var/run/mysqld/mysqld.sock -u "$DBUSER" "-p$DBPASS" "$DBNAME" -BN \
     -e 'SELECT domain FROM domain ORDER BY domain' 2> /dev/null)

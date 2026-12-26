@@ -48,6 +48,7 @@ If your working directory is under `/usr/src/app`, you are inside the container.
   - Add it to `OPTIONAL_COMPONENTS`, `needs` and the help in `bin/wsj-setup`, with its web pages to
     `shell/components.yml`, and to `README.md`.
   - Its images need the same tag as the others there. Its services get a `profiles` entry. Add only those it needs.
+  - If it has data, add its volume to `service_volumes` in `bin/wsj-setup`, so that `--copy` copies it.
   - It must never send mails to the internet: the SMTP server is `mailcatcher:1025`.
 - `wsj <name>` runs `bin/wsj-<name>`. Add new commands as such a program with a line `# Summary: ...`,
   not to `bin/hit`, which belongs to upstream. `.bin/` contains only the links for the `PATH`, and the
@@ -60,6 +61,12 @@ If your working directory is under `/usr/src/app`, you are inside the container.
 - `shell/components.yml` describes the components with their web pages, `docker/components.json` those of one
   environment. Tools read the JSON file at `WSJ_COMPONENTS_FILE`. For a new component or web page, change only
   `shell/components.yml`, then run `bin/wsj update-components`. Do not edit the JSON file.
+- `shell/dev-accounts.yml` and `shell/keycloak-config.yml` describe the accounts of Keycloak, Mailcow and Dovecot.
+  `docker/accounts.jq` checks and converts them to `docker/accounts.json`. Do not edit the JSON file.
+  - The user can have files with the same names in `~/.config/wsjrdp_scripts`. Never read this directory. To test, set
+    `XDG_CONFIG_HOME` to a directory of your own.
+  - Do not add accounts of real people to the files in `shell/`.
+    Ulrich, Igor, Ivana and Yvonne Iksinski are not real people. You can use these names for tests.
 - Under `copy` in `shell/components.yml`, only add files that git ignores, and no secrets of production.
 - If a script writes a new file that Git ignores into an environment, save its checksum with `shell/checksums.sh`. Then
   `wsj worktree remove` does not warn about it.

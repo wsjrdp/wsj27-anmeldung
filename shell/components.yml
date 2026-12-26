@@ -12,7 +12,7 @@
 #   pages:       its web pages
 #     - name:      for people, for example in a menu
 #       port_env:  the variable in .env with the port
-#       path:      the rest of the URL
+#       path:      the rest of the URL. It and name can contain ${<variable in .env>}
 #       login:     user and password for development
 #       hint:      a short explanation
 #       opened_path: the start of the path when the page is open, only if another page has the same port
@@ -56,10 +56,10 @@ mailcatcher:
 keycloak:
   selection: optional
   pages:
-    - name: Keycloak realm WSJ_development
+    - name: Keycloak realm ${DEV_KEYCLOAK_REALM}
       port_env: DEV_KEYCLOAK_PORT
-      path: /admin/master/console/#/WSJ_development
-      opened_path: /admin/master/console/#/WSJ_development
+      path: /admin/master/console/#/${DEV_KEYCLOAK_REALM}
+      opened_path: /admin/master/console/#/${DEV_KEYCLOAK_REALM}
       login: { user: admin, password: admin }
     - name: Keycloak admin
       port_env: DEV_KEYCLOAK_PORT
@@ -72,7 +72,7 @@ dovecot:
   pages:
     - name: Alps
       port_env: DEV_ALPS_PORT
-      path: /?mailbox=dev@wsj.test
+      path: /?mailbox=${DEV_START_MAILBOX}
       hint: simple webmail
 
 mailcow:
@@ -89,6 +89,6 @@ sogo:
   pages:
     - name: SOGo
       port_env: DEV_MAILCOW_PORT
-      path: /?mailbox=dev@wsj.test
+      path: /?mailbox=${DEV_START_MAILBOX}
       opened_path: /SOGo/
       hint: webmail and calendar
