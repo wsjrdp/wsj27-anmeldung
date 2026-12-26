@@ -129,7 +129,7 @@ EOF
   case "$actual" in
     "localhost:$expected" | "127.0.0.1:$expected") ;;
     *) fail "the dev config of the $(env_name "$1") uses $actual, expected localhost:$expected." \
-      "Check db_host and db_port in config-dev.local.yml, also in ~/.config/wsjrdp_scripts" ;;
+      "Check db_host and db_port in config-dev.local.yml, also in ${XDG_CONFIG_HOME:-$HOME/.config}/wsjrdp_scripts" ;;
   esac
 }
 

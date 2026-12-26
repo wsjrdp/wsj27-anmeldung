@@ -1265,7 +1265,7 @@ port() {
 warn_about_production_config() {
   [ -e "$1/config-prod.yml" ] || return 0
   report WARN "$1/config-prod.yml: the containers and AI agents can read these production secrets"
-  report "" "Move the file to ~/.config/wsjrdp_scripts/config-prod.yml"
+  report "" "Move the file to ${XDG_CONFIG_HOME:-$HOME/.config}/wsjrdp_scripts/config-prod.yml"
 }
 
 uses_component() { echo ",$(env_value COMPOSE_PROFILES)," | grep -q ",$1,"; }

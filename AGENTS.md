@@ -61,10 +61,13 @@ If your working directory is under `/usr/src/app`, you are inside the container.
 - `shell/components.yml` describes the components with their web pages, `docker/components.json` those of one
   environment. Tools read the JSON file at `WSJ_COMPONENTS_FILE`. For a new component or web page, change only
   `shell/components.yml`, then run `bin/wsj update-components`. Do not edit the JSON file.
+- The dev menu is the blue menu in the pages of the components. It is in `docker/menu`, and its links come from
+  `shell/components.yml`. `in_menu: false` hides a page in it. A new web page needs the script `menu.js` to show it.
 - `shell/dev-accounts.yml` and `shell/keycloak-config.yml` describe the accounts of Keycloak, Mailcow and Dovecot.
   `docker/accounts.jq` checks and converts them to `docker/accounts.json`. Do not edit the JSON file.
-  - The user can have files with the same names in `~/.config/wsjrdp_scripts`. Never read this directory. To test, set
-    `XDG_CONFIG_HOME` to a directory of your own.
+  - The user can have files with the same names in `~/.config/wsjrdp_scripts`, or in
+    `$XDG_CONFIG_HOME/wsjrdp_scripts`. Never read this directory. To test, set `XDG_CONFIG_HOME` to a directory of
+    your own.
   - Do not add accounts of real people to the files in `shell/`.
     Ulrich, Igor, Ivana and Yvonne Iksinski are not real people. You can use these names for tests.
 - Under `copy` in `shell/components.yml`, only add files that git ignores, and no secrets of production.

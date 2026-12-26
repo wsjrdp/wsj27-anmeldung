@@ -29,7 +29,7 @@ confirm_production_config() {
   [ -n "$found" ] || return 0
   echo "WARNING The agent can read these production secrets:"
   printf '%s' "$found"
-  echo "Move them to ~/.config/wsjrdp_scripts/config-prod.yml, the containers cannot see that directory."
+  echo "Move them to ${XDG_CONFIG_HOME:-$HOME/.config}/wsjrdp_scripts/config-prod.yml, the containers cannot see that directory."
   read -r -p "Start the agent anyway? [y/N] " answer || echo
   [ "$answer" = y ] || exit 1
 }

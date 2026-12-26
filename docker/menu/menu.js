@@ -112,7 +112,7 @@
   const otherPages = components => Object.values(components)
     .filter(component => component.selected)
     .flatMap(component => component.pages)
-    .filter(page => !isThisPage(page))
+    .filter(page => page.in_menu !== false && !isThisPage(page))
 
   const addMenu = async () => {
     const { environment, components } = await getComponents()
@@ -171,6 +171,7 @@
     }
     showSettings()
     document.documentElement.append(menu)
+    document.documentElement.dataset.wsjMenu = ''
 
     const close = () => { details.open = false }
     // Another page can change the settings
