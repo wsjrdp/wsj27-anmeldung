@@ -58,6 +58,28 @@ wait_for_rails() {
   done
 }
 
+# webpack_state <directory of the environment>: ready, failed or nothing during the first compilation
+webpack_state() {
+  local container
+  container="$(compose "$1" ps -aq webpack)"
+  # The log also contains the earlier starts of this container
+  docker logs --since "$(docker inspect --format '{{.State.StartedAt}}' "$container")" "$container" 2>&1 |
+    LC_ALL=C sed -n 's/.*wdm.*: Compiled .*/ready/p; s/.*wdm.*: Failed to compile.*/failed/p' | tail -n 1
+}
+
+# wait_for_webpack <directory of the environment>, at most 10 minutes
+wait_for_webpack() {
+  local state end=$((SECONDS + 600))
+  while state="$(webpack_state "$1")" && [ "$state" != ready ]; do
+    if [ "$state" = failed ] || [ $SECONDS -ge $end ]; then
+      # Without the stack traces and the list of files, which hide the message
+      compose "$1" logs --no-log-prefix --tail 500 webpack | grep -vE '^ *at |\[emitted\]' | tail -n 30 >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+
 worker_stopped=no
 
 # restart_app <directory of the environment>. Rails runs the missing migrations when it starts

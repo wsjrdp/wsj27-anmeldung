@@ -115,7 +115,7 @@ activates the local dev overrides and builds the docker images. You can run it a
   --pull      get newer base images before the build
   --no-cache  build all steps again, for example to get newer packages
   --no-build  do not use docker
-  --start     start the app at the end, like wsj up
+  --start     start the app at the end, like wsj up --wait
   -h, --help  show this help
 EOF
 }
@@ -1655,8 +1655,8 @@ start_app() {
   url=http://$2:$(port DEV_RAILS_PORT)
   echo
   if [ $start = yes ]; then
-    (cd "$1" && "$bin/wsj-up") || fail "the app does not start"
-    printf '%s\n' "The app starts at $(link "$url"). The first start takes some minutes"
+    (cd "$1" && "$bin/wsj-up" --wait) || fail "the app does not start"
+    printf '%s\n' "The app runs at $(link "$url")"
   else
     path=$(relative_path "$called_from" "$main_directory")
     case "$path" in

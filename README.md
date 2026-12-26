@@ -164,9 +164,10 @@ update only some of the tools, add for example `--tool=jq` or `--tool=jq,yq`.
 | `wsj agent` | Start an AI agent in its container |
 | `wsj setup` | Compare the checkouts with the expected versions, install the [tools in `.bin`](#tools-in-bin), turn [overrides](#local-dev-overrides) on or off, select [optional components](#optional-components) |
 
-After `wsj up`, the pages use the CSS and JavaScript of the last run until webpack is ready, about 10 s later. If
-these files changed, the browser then reloads the page. On the very first start, the pages show an error until
-webpack is ready. If a change of the CSS or JavaScript does not appear, look for an error in
+After `wsj up`, the pages use the CSS and JavaScript of the last run until webpack is ready, about 15 s later.
+If these files changed, the browser then reloads the page. `wsj up` shows a note about this. On the very first
+start, `wsj up` waits for webpack, because the pages would show an error. `wsj up --wait` and
+`wsj setup --start` always wait. If a change of the CSS or JavaScript does not appear, look for an error in
 `docker compose logs webpack`.
 
 `wsj down` stops a running background job. The job runs again after the next `wsj up`, a recurring job only at its
