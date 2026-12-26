@@ -441,6 +441,43 @@ main_project() (
   echo "$name"
 )
 
+# checkout_with_project <project>, prints the directory of another checkout whose containers have this project name
+checkout_with_project() (
+  here=$(pwd -P)
+  docker ps -a --filter "label=com.docker.compose.project=$1" \
+    --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null | sort -u |
+    while read -r other; do
+      env_file=$other/.env
+      [ "$(env_value COMPOSE_PROJECT_NAME)" = "$1" ] || continue
+      [ "$(cd "$other" && pwd -P)" != "$here" ] || continue
+      echo "$other"
+      break
+    done
+)
+
+has_docker_objects() {
+  [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$1" 2>/dev/null)" ] ||
+    [ -n "$(docker volume ls -q --filter "label=com.docker.compose.project=$1" 2>/dev/null)" ]
+}
+
+# With the project name of another checkout, docker compose uses the containers and the database of that checkout
+set_main_project() {
+  project=$(main_project)
+  other=$(checkout_with_project "$project")
+  if [ -n "$other" ]; then
+    number=2
+    while has_docker_objects "$project-$number"; do number=$((number + 1)); done
+    [ -z "$(env_value COMPOSE_PROJECT_NAME)" ] ||
+      fail "$other also has COMPOSE_PROJECT_NAME=$project, so both use the same containers and the same database." \
+        "Set COMPOSE_PROJECT_NAME=$project-$number in $env_file and run this script again"
+    report WARN "$other already uses the project name $project"
+    project=$project-$number
+  elif [ -z "$(env_value COMPOSE_PROJECT_NAME)" ] && has_docker_objects "$project"; then
+    report WARN "docker already has containers or volumes of $project. This checkout uses them, also the database"
+  fi
+  set_env "COMPOSE_PROJECT_NAME=$project"
+}
+
 # The checkout with the docker setup of this environment. A branch without docker-compose.worktree.yml
 # uses the one of the main checkout
 select_docker_files() {
@@ -2123,7 +2160,7 @@ SCRIPTS_URL=${SCRIPTS_URL:-${github}smeky42/$SCRIPTS.git}
 
 add_upstream . "$UPSTREAM_URL"
 changed_before=$(changed_files "$PWD" main)
-set_env "COMPOSE_PROJECT_NAME=$(main_project)"
+set_main_project
 # The files that the containers write must belong to the user of the host
 set_env "RAILS_UID=$(id -u)"
 set_ports

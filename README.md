@@ -508,7 +508,9 @@ If a port is already in use, change it in `.env`. `wsj setup` keeps your value. 
 or `hitobito_url` in that directory, because it applies to all environments.
 
 `COMPOSE_PROJECT_NAME` is a part of the names of the containers and of the volume with the database. Do not
-change it, otherwise docker compose creates a new, empty database.
+change it, otherwise docker compose creates a new, empty database. Each checkout needs a name of its own. By default, it
+is the name of the directory. If another checkout already uses it, `wsj setup` adds a number, for example
+`wsj27-anmeldung-2`.
 
 ### Components and their web pages
 
