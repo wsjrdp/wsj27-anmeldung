@@ -36,6 +36,7 @@ commits on top of it. The list helps to decide what to keep when we rebase onto 
 | Describe the accounts of the optional components, copy their data … | `bin/wsj-update-accounts` creates the accounts of `shell/dev-accounts.yml` with the APIs, so Keycloak, Mailcow and Dovecot have the same accounts, and a change also reaches existing data. The image of Keycloak contains only a database with the admin, for a fast start. `--copy` for new worktrees: the choice of the components, and the volumes of Keycloak, Mailcow and the mails. `--with=all` writes the names to `.env`, so a later component needs a new `--with=all` | We remove the optional components |
 | Improve the dev menu and the hints for the config directory … | `docker/menu/menu.js`: the attribute `data-wsj-menu`. The admin menu of the wagon shows its entry for the dev menu only with it. `shell/components.yml`: `in_menu: false` hides the page of Webpack, because it is only a list of files. `bin/wsj-setup`, `bin/wsj-agent`, `bin/wsj-db`, `README.md`: the config directory of `wsjrdp_scripts` depends on `XDG_CONFIG_HOME` | Never |
 | Give a second checkout its own project name … | `bin/wsj-setup`: without it, a second clone uses the containers and the database of the first one, because docker compose finds them by the name of the directory | Never |
+| Wait for webpack on the first start … | `bin/wsj-up`: without it, the first page of a new environment shows an error. Later starts show only a note, because they can use the last CSS and JavaScript | Never |
 
 Changes without a comment in the file:
 

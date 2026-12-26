@@ -12,7 +12,7 @@ source "$own_root/shell/app.sh"
 
 usage() {
   cat <<'EOF'
-Usage: wsj up [--migrate]
+Usage: wsj up [--migrate] [--wait]
 
 Start the environment of the current directory. Containers that already run stay
 as they are, if nothing changed in their setup.
@@ -20,14 +20,19 @@ as they are, if nothing changed in their setup.
 When Rails starts, it runs the missing migrations. If it already ran, for example
 before a git pull, this command shows which migrations are missing.
 
+The pages use the CSS and JavaScript of the last run until webpack is ready. In a
+new environment there are none, so this command waits for webpack.
+
   --migrate    restart the app if migrations are missing, so that they run
+  --wait       always wait until webpack is ready
 EOF
 }
 
-migrate=no
+migrate=no wait=no
 for argument in "$@"; do
   case "$argument" in
     --migrate) migrate=yes ;;
+    --wait) wait=yes ;;
     -h | --help) usage; exit ;;
     *) fail "unknown argument $argument, see wsj up --help" ;;
   esac
@@ -35,21 +40,34 @@ done
 
 dir="$(environment_dir "$root")"
 if [ ! -e "$(components_file "$root" "$dir")" ]; then (cd "$dir" && "$own_root/bin/wsj-update-components"); fi
+if [ ! -e "$dir/hitobito/public/packs/manifest.json" ]; then wait=yes; fi
 "$own_root/bin/hit" up
 
 applied="$(applied_migrations "$dir" 2>/dev/null)" || fail "cannot read which migrations ran"
 missing="$(missing_migrations "$dir" "$applied")"
-if [ -z "$missing" ]; then exit; fi
-
-if [ $migrate = yes ]; then
+if [ -n "$missing" ] && [ $migrate = yes ]; then
   trap 'warn_about_stopped_worker "$dir"' EXIT
   trap 'exit 130' INT TERM HUP
   restart_app "$dir"
-else
+elif [ -n "$missing" ]; then
   name=main
   if [ "$dir" != "$root" ]; then name="${dir##*/}"; fi
   echo
   echo "WARNING Migrations are missing in the database: $(wc -l <<<"$missing" | tr -d ' ')"
   sed 's/^/  /' <<<"$missing"
   echo "To run them: wsj wt=$name up --migrate"
+fi
+
+if [ $wait = yes ]; then
+  echo "Wait for webpack, it compiles the CSS and JavaScript"
+  wait_for_webpack "$dir" || fail "webpack is not ready, so the pages can show an error. See docker compose logs webpack"
+else
+  case "$(webpack_state "$dir")" in
+    ready) ;;
+    failed) echo "WARNING webpack cannot compile the CSS and JavaScript. See docker compose logs webpack" ;;
+    *)
+      echo "The app runs. Webpack still starts in the background, this is intended and takes about 15 s."
+      echo "Until then, the pages use the CSS and JavaScript of the last run. To wait for it: wsj up --wait"
+      ;;
+  esac
 fi
