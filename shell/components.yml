@@ -10,12 +10,13 @@
 #   copy:        what a new worktree copies from another environment
 #     files:     files and directories that git ignores, relative to the directory of the environment
 #   pages:       its web pages
-#     - name:      for people, for example in a menu
+#     - name:      for people, for example in the dev menu
 #       port_env:  the variable in .env with the port
 #       path:      the rest of the URL. It and name can contain ${<variable in .env>}
 #       login:     user and password for development
 #       hint:      a short explanation
 #       opened_path: the start of the path when the page is open, only if another page has the same port
+#       in_menu:   false hides the page in the dev menu. wsj env -v still shows it
 
 app:
   selection: always
@@ -33,6 +34,8 @@ webpack:
     - name: Webpack
       port_env: DEV_WEBPACK_PORT
       path: /webpack-dev-server
+      hint: all built files
+      in_menu: false
 
 mailpit:
   selection: one_of
