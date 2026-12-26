@@ -1,0 +1,49 @@
+# The domains, users, mailboxes and aliases of an environment, for Keycloak, Mailcow and Dovecot. wsj setup creates them,
+# and changes them after a change of this file. It never deletes anything.
+#
+# For your own values, create a file with the same name in ~/.config/wsjrdp_scripts, or in $XDG_CONFIG_HOME/wsjrdp_scripts.
+# It needs only the different values. null removes an entry or a value.
+
+# For all users and mailboxes. All containers can read it, so never use a real password
+password: dev
+
+# The limits in Mailcow. The quotas are in MB
+domain_defaults:
+  max_aliases: 2000
+  max_mailboxes: 2000
+  # 0 is unlimited
+  default_mailbox_quota: 0
+  max_mailbox_quota: 10000000
+  total_quota: 10000000
+
+# A domain can have the same keys as domain_defaults. The domain of each address below exists anyway
+domains:
+  worldscoutjamboree.de: {}
+  units.worldscoutjamboree.de: {}
+  ist.worldscoutjamboree.de: {}
+  bmt.worldscoutjamboree.de: {}
+
+# They log in with Keycloak and have a mailbox. Without Keycloak, they log in to the mailbox directly.
+#   username     default: the address
+#   first_name, last_name
+#   groups       names in keycloak-config.yml
+#   attributes   of Keycloak, for example hitobitoId and mossEmail
+#   enabled      default: true
+#   mailbox      default: true
+#   quota        of the mailbox in MB
+users:
+  ulrich.iksinski@units.worldscoutjamboree.de:
+    first_name: Ulrich
+    last_name: Iksinski
+    groups: [UL]
+
+# Mailboxes without a user in Keycloak, with name and quota. wsj setup --mail-accounts adds more
+mailboxes:
+  anmeldung@worldscoutjamboree.de: {}
+  unit-management@worldscoutjamboree.de: {}
+  finanzen@worldscoutjamboree.de: {}
+  ist@worldscoutjamboree.de: {}
+  info@worldscoutjamboree.de: {}
+
+# <address>: <address or list of addresses>. Only Mailcow has them, and no mail arrives with them
+aliases: {}

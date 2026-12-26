@@ -4,6 +4,7 @@
 .yarnrc
 /dumps
 /docker/components.json
+/docker/accounts.json
 /data
 /docker/rails/home/*
 !/docker/rails/home/.*rc

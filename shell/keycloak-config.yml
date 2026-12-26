@@ -1,0 +1,19 @@
+# The realm of Keycloak in an environment. wsj setup creates it, and changes it after a change of this file. It never
+# deletes anything. The users are in dev-accounts.yml.
+#
+# For your own values, create a file with the same name in ~/.config/wsjrdp_scripts, or in $XDG_CONFIG_HOME/wsjrdp_scripts.
+# It needs only the different values. null removes a group or a value.
+
+realm:
+  # Letters, digits, _ and -. Another name adds a second realm
+  name: WSJ_development
+  display_name: WSJ development
+  smtp_server_from: WSJ_development@example.org
+  access_token_lifespan_seconds: 900
+  groups:
+    CMT: {}
+    UL: {}
+    YP: {}
+    IST: {}
+    BMT: {}
+    EXT: {}

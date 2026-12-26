@@ -32,8 +32,10 @@ CERTS=.certs
 CERT_NAMES="localhost mailcatcher mailpit dovecot mailcow"
 # The highest port is 65535, so there is no environment 7
 MAX_ENV_ID=6
+# The parts of an environment that a new worktree can copy, and those of --copy without a choice
+COPY_PARTS="app db components keycloak mailcow mails"
+DEFAULT_COPY="app db components keycloak mailcow"
 # This mailbox always exists
-DEV_MAILBOX=dev@wsj.test
 
 usage() {
   cat <<EOF
@@ -52,10 +54,22 @@ activates the local dev overrides and builds the docker images. You can run it a
   --from <environment>
               only for a new worktree: main (the default), wt=<name> or
               env=<number>. The new branches start at the commits that are
-              checked out there. The database, the overrides and their settings
-              are copied, and the files in shell/components.yml, for example the
-              credentials of the wagon for development. With --no-build, the
-              database gets the seed data
+              checked out there. The overrides and their settings are copied,
+              and the parts of --copy
+  --copy <parts>
+              only for a new worktree: what it copies from --from, separated by
+              commas. A part adds those that it needs. "all" is everything,
+              "none" is nothing. Without --copy, it is everything except mails:
+                app             the files of the app in shell/components.yml: the
+                                credentials of the wagon for development
+                db              the development database, see also --db-from
+                components      the choice of --with, --mail-accounts,
+                                --mail-quota and --smtp-server
+                keycloak        the users and settings of Keycloak
+                mailcow         the mailboxes, domains and settings of Mailcow,
+                                and the calendars and contacts of SOGo
+                mails           the mails in the mailboxes, and the settings of Alps
+              With --no-build, it copies only the part app
   --dev-env-id <number>
               the number of the environment, 0 to 6. Writes it to .env, with
               all ports increased by the number * 10000. With "auto", an
@@ -74,23 +88,23 @@ activates the local dev overrides and builds the docker images. You can run it a
   --with <components>
               the optional components of this environment, separated by commas.
               A component adds those that it needs. The choice replaces the
-              last one and stays until the next --with. "none" removes all
-              optional components, but keeps their data:
-                keycloak        login server with the realm WSJ_development
+              last one and stays until the next --with. "all" selects all
+              optional components. "none" removes them, but keeps their data:
+                keycloak        login server with the realm of
+                                shell/keycloak-config.yml
                 dovecot         IMAP server, accepts each address and password.
                                 With Alps, a web mail client
                 mailcow         Mailcow with its API and web pages, needs dovecot.
                                 If keycloak is selected too, Mailcow uses its login
                 sogo            web mail client and calendar of Mailcow, needs mailcow
   --mail-accounts <addresses>
-              the mailboxes in dovecot and Mailcow, separated by commas. Their
-              password is "dev". "scripts" stands for the mail_accounts in
-              config-dev.yml of the scripts and is the default. The mailbox
-              dev@wsj.test always exists. A mailbox that is no longer in the
-              list is not deleted
+              more mailboxes in dovecot and Mailcow, separated by commas, in
+              addition to those in shell/dev-accounts.yml. "scripts" stands for
+              the mail_accounts in config-dev.yml of the scripts and is the
+              default. A mailbox that is no longer in the list is not deleted
   --mail-quota <MB>
-              the limit of each mailbox, or "none" for no limit (the default). A
-              change applies to all mailboxes
+              the limit of each mailbox without a quota in dev-accounts.yml, or
+              "none" for no limit. "default" uses the values of this file
   --db-from <source>
               replace the development database with a copy of <source>: prod,
               wt=<name>, env=<number>, dir=<path> or file=<path>, like in
@@ -258,9 +272,8 @@ with_dependencies() {
 # check_components <names, separated by commas>
 check_components() {
   for component in $(echo "$1" | tr ',' ' '); do
-    [ "$component" != none ] || continue
-    echo " $OPTIONAL_COMPONENTS " | grep -q " $component " ||
-      fail "--with: unknown component $component. The components are: $(echo "$OPTIONAL_COMPONENTS" | sed 's/ /, /g')"
+    echo " $OPTIONAL_COMPONENTS all none " | grep -q " $component " ||
+      fail "--with: unknown component $component. The components are: $(echo "$OPTIONAL_COMPONENTS" | sed 's/ /, /g'), all and none"
   done
 }
 
@@ -318,36 +331,56 @@ mail_accounts_of_scripts() {
 
 # mailboxes_of <--mail-accounts> <directory of the scripts>
 mailboxes_of() {
-  {
-    echo "$DEV_MAILBOX"
-    for account in $(echo "$1" | tr ',' ' '); do
-      case "$account" in
-        scripts) mail_accounts_of_scripts "$2" ;;
-        none) ;;
-        *) echo "$account" ;;
-      esac
-    done
-  } | awk '!seen[$0]++' | paste -sd , -
+  for account in $(echo "$1" | tr ',' ' '); do
+    case "$account" in
+      scripts) mail_accounts_of_scripts "$2" ;;
+      none) ;;
+      *) echo "$account" ;;
+    esac
+  done | awk '!seen[$0]++' | paste -sd , -
 }
 
-# set_mail_settings <directory of the scripts>. Without an option, they stay as they are
-set_mail_settings() {
+can_update_accounts() {
+  # The branch of a worktree can be older
+  [ -x "$docker_files/bin/wsj-update-accounts" ] && { [ -z "$worktree" ] || has_own_docker_files; }
+}
+
+# set_accounts <directory of the scripts>, writes docker/accounts.json and its settings in $env_file. Without an option,
+# --mail-accounts and --mail-quota stay as they are
+set_accounts() {
+  if ! can_update_accounts; then return 0; fi
   if ! uses_component dovecot; then
     [ -z "$mail_accounts$mail_quota" ] ||
       report SKIP "--mail-accounts and --mail-quota: this environment has no dovecot, see --with"
-    return 0
-  fi
-  mail_accounts=${mail_accounts:-$(env_value DEV_MAIL_ACCOUNTS)}
-  mail_accounts=${mail_accounts:-scripts}
-  mail_quota=${mail_quota:-$(env_value DEV_MAIL_QUOTA)}
-  mailboxes=$(mailboxes_of "$mail_accounts" "$1")
-  put_env "DEV_MAIL_ACCOUNTS=$mail_accounts" "DEV_MAILBOXES=$mailboxes" "DEV_MAIL_QUOTA=${mail_quota:-0}"
-  report OK "the mailboxes are $(echo "$mailboxes" | sed 's/,/, /g')"
-  if [ "${mail_quota:-0}" = 0 ]; then
-    report OK "the mailboxes have no limit"
   else
-    report OK "the limit of a mailbox is $mail_quota MB"
+    mail_accounts=${mail_accounts:-$(env_value DEV_MAIL_ACCOUNTS)}
+    mail_quota=${mail_quota:-$(env_value DEV_MAIL_QUOTA)}
+    [ "$mail_quota" != 0 ] || mail_quota=default
+    put_env "DEV_MAIL_ACCOUNTS=${mail_accounts:=scripts}" "DEV_MAIL_QUOTA=${mail_quota:=default}"
   fi
+  case "$mail_quota" in
+    default) quota_option= ;;
+    none) quota_option=0 ;;
+    *) quota_option=$mail_quota ;;
+  esac
+  if settings=$("$docker_files/bin/wsj-update-accounts" --write-config \
+    --mail-accounts="$(mailboxes_of "$mail_accounts" "$1")" --mail-quota="$quota_option" 2>&1); then
+    # shellcheck disable=SC2086 # one argument for each word
+    (set -f && put_env $settings)
+    report OK "$docker_files/docker/accounts.json fits to dev-accounts.yml and keycloak-config.yml"
+  elif uses_component keycloak || uses_component dovecot; then
+    fail "${settings#ERROR }"
+  else
+    report WARN "${settings#ERROR }"
+  fi
+  if uses_component dovecot; then report OK "the mailboxes are $(env_value DEV_MAILBOXES | sed 's/,/, /g')"; fi
+}
+
+# update_accounts <directory of the environment>
+update_accounts() {
+  if ! can_update_accounts; then return 0; fi
+  update_program=$(CDPATH='' cd "$docker_files" && pwd -P)/bin/wsj-update-accounts
+  (cd "$1" && "$update_program") || exit 1
 }
 
 # remove_unselected_services <directory of the environment>. docker compose ignores the containers of services
@@ -1128,6 +1161,7 @@ DEV_ENV_ID=$(env_value DEV_ENV_ID)
 DEV_PORT_OFFSET=$(env_value DEV_PORT_OFFSET)
 FROM=$from${gems:+
 $gems}
+COPY=$copy_parts
 EOF
 }
 
@@ -1197,7 +1231,7 @@ record_generated_files() {
   done
 }
 
-# copy_component_files, those of shell/components.yml that git ignores in the new worktree
+# copy_component_files, those of the parts to copy in shell/components.yml that git ignores in the new worktree
 copy_component_files() {
   components=$directory/wsj27-anmeldung/shell/components.yml
   [ -e "$components" ] || return 0
@@ -1206,8 +1240,8 @@ copy_component_files() {
     report SKIP "copy of the files in $components: yq is not installed"
     return 0
   }
-  "$yq" '.[].copy.files[]' "$components" | while read -r file; do
-    if [ ! -e "$from/$file" ] || [ -e "$directory/$file" ]; then
+  "$yq" 'to_entries[] | .key as $name | .value.copy.files[] | $name + " " + .' "$components" | while read -r name file; do
+    if ! copies "$name" || [ ! -e "$from/$file" ] || [ -e "$directory/$file" ]; then
       continue
     elif ! git -C "$directory/${file%%/*}" check-ignore -q "${file#*/}"; then
       report SKIP "copy of $file: git does not ignore it in this branch"
@@ -1244,7 +1278,7 @@ keycloak_url: http://$1:$(port DEV_KEYCLOAK_PORT)
 keycloak_admin: admin
 keycloak_admin_password: admin
 keycloak_user_realm: master
-keycloak_realm: WSJ_development
+keycloak_realm: $(env_value DEV_KEYCLOAK_REALM)
 EOF
   fi
   if uses_component dovecot; then
@@ -1254,7 +1288,7 @@ imap_port: $(port DEV_IMAP_PORT)
 mail_accounts:
 EOF
     for mailbox in $(env_value DEV_MAILBOXES | tr ',' ' '); do
-      echo "  $mailbox: {imap_username: $mailbox, imap_password: dev}"
+      echo "  $mailbox: {imap_username: $mailbox, imap_password: \"$(env_value DEV_MAIL_PASSWORD)\"}"
     done
   fi
   if uses_component mailcow; then
@@ -1482,6 +1516,8 @@ set_up_worktree() {
   [ $new = no ] || rm -f "$(checksum_list "$PWD" "$worktree")"
   changed_before=$(changed_files "$PWD" "$worktree")
 
+  select_copy_parts
+
   select_docker_files
   check_image_options
   check_smtp_server
@@ -1493,12 +1529,14 @@ set_up_worktree() {
   set_env "COMPOSE_PROJECT_NAME=$project" "DEV_CHECKOUT=$directory" "RAILS_UID=$(id -u)"
   # The cookies of localhost belong to the main environment
   put_env DEV_HOST=127.0.0.1
+  write_worktree_config
   create_worktrees
   lock_git
   select_docker_files
   # The branch can have components that the source does not have
   # shellcheck disable=SC2046 # one argument for each line
   set_env $(missing_settings $(ports_with_offset "$(current_offset)"))
+  copy_component_settings
   set_smtp_server
   set_optional_components
   write_compose_files
@@ -1507,16 +1545,18 @@ set_up_worktree() {
   write_envrc
   allow_committed_envrc "$directory/wsj27-anmeldung"
   install_tools "$directory/wsj27-anmeldung"
+  set_accounts "$directory/$SCRIPTS"
   update_components "$directory/wsj27-anmeldung" "$directory"
-  set_mail_settings "$directory/$SCRIPTS"
   warn_about_production_config "$directory/$SCRIPTS"
   write_scripts_config "$directory/$SCRIPTS" 127.0.0.1
   set_up_venv "$directory/$SCRIPTS" "$directory/.venv"
   prepare_db_copy "$directory"
+  copy_component_files
+  remove_copy_parts app
+  write_worktree_config
   echo
   if [ $new = yes ]; then
     copy_overrides
-    copy_component_files
     show_overrides
   else
     WAGON=$directory/$MAIN_WAGON
@@ -1531,14 +1571,20 @@ set_up_worktree() {
       build_images "$directory"
       set_up_certificates "$directory"
       copy_gems "$directory"
+      copy_service_data "$directory"
+      update_accounts "$directory"
     fi
+    remove_copy_parts components keycloak mailcow mails
+    write_worktree_config
     set_smtp_server_version "$directory"
     if [ -n "$db_from" ]; then
       copy_db_source "$directory"
-    elif [ $seed_data = no ]; then
+    elif copies db; then
       source_directory=$from
       copy_database "$directory"
     fi
+    if [ "$(database_state "$directory")" = filled ]; then remove_copy_parts db; fi
+    write_worktree_config
     check_database "$directory"
   elif [ $build = yes ]; then
     report SKIP "images, gems and database: docker is not running. Start it and run this script again"
@@ -1546,7 +1592,8 @@ set_up_worktree() {
   [ $settings_copied = no ] || [ -n "$login_person" ] || check_login_person
   set_up_dev_settings
   record_generated_files "$directory/.env" "$directory/.envrc" "$directory/docker-compose.yml" "$directory/.venv" \
-    "$directory/$SCRIPTS/config-dev.worktree.yml" "$directory/$MAIN_WAGON/$SETTINGS"
+    "$directory/$SCRIPTS/config-dev.worktree.yml" "$directory/$MAIN_WAGON/$SETTINGS" \
+    "$directory/wsj27-anmeldung/docker/accounts.json"
 
   compare_smtp_server_of_app "$directory"
   start_app "$PWD/$directory" 127.0.0.1 "$worktree"
@@ -1716,9 +1763,158 @@ set_up_docker() {
     pull_base_images .
     build_images .
     set_up_certificates .
+    update_accounts .
     set_smtp_server_version .
     copy_db_source .
     check_database .
+  fi
+}
+
+# check_copy <parts, separated by commas>
+check_copy() {
+  for part in $(echo "$1" | tr ',' ' '); do
+    echo " $COPY_PARTS all none " | grep -q " $part " ||
+      fail "--copy: unknown part $part. The parts are: $(echo "$COPY_PARTS" | sed 's/ /, /g'), all and none"
+  done
+}
+
+# parts_with_needs <part...>
+parts_with_needs() {
+  for part in "$@"; do
+    case "$part" in
+      all) echo "$COPY_PARTS" ;;
+      keycloak | mailcow) echo components "$part" ;;
+      mails) echo components mailcow mails ;;
+      none) ;;
+      *) echo "$part" ;;
+    esac
+  done
+}
+
+copies() { echo "$copy_parts" | grep -qwF "$1"; }
+
+# select_copy_parts, sets $copy_parts. Until a part is copied, COPY in .worktrees-config contains it, so the next setup
+# continues after an interruption
+select_copy_parts() {
+  if [ $new = yes ]; then
+    # shellcheck disable=SC2046 # one argument for each word
+    copy_parts=$(parts_with_needs $(echo "${copy:-$DEFAULT_COPY}" | tr ',' ' ') | tr '\n' ' ')
+    if [ $build = no ]; then
+      if copies app; then copy_parts=app; else copy_parts=; fi
+    fi
+  else
+    [ -z "$copy" ] || fail "--copy is only for a new worktree, but $directory exists"
+    config=.worktrees-config/$worktree
+    if grep -q '^COPY=' "$config" 2>/dev/null; then copy_parts=$(sed -n 's/^COPY=//p' "$config"); else copy_parts=db; fi
+  fi
+  if [ -n "$db_from" ] || [ $seed_data = yes ]; then remove_copy_parts db; fi
+}
+
+# remove_copy_parts <part...>
+remove_copy_parts() {
+  for part in "$@"; do copy_parts=$(echo " $copy_parts " | sed "s/ $part / /g"); done
+  # shellcheck disable=SC2086 # it removes the extra spaces
+  copy_parts=$(echo $copy_parts)
+}
+
+source_env_value() (
+  env_file=$from/.env
+  env_value "$1"
+)
+
+# source_setting <name> <option>. The option and the choice of an interrupted setup take precedence
+source_setting() {
+  if [ -n "$2" ]; then echo "$2"; elif ! grep -q "^$1=" "$env_file"; then source_env_value "$1"; fi
+}
+
+copy_component_settings() {
+  copies components || return 0
+  smtp_server=$(source_setting DEV_SMTP_SERVER "$smtp_server")
+  has_optional_components && has_own_docker_files || return 0
+  with=$(source_setting DEV_SERVICES "$with")
+  mail_accounts=$(source_setting DEV_MAIL_ACCOUNTS "$mail_accounts")
+  mail_quota=$(source_setting DEV_MAIL_QUOTA "$mail_quota")
+}
+
+# containers_of <project> <docker ps filter> <service...>
+containers_of() {
+  containers_project=$1 containers_filter=$2
+  shift 2
+  for service in "$@"; do
+    docker ps -aq --filter "$containers_filter" --filter "label=com.docker.compose.project=$containers_project" \
+      --filter "label=com.docker.compose.service=$service"
+  done
+}
+
+# service_volumes, those of the parts to copy, as <service> <volume>
+service_volumes() {
+  if copies keycloak; then echo keycloak keycloak; fi
+  if copies mailcow; then printf '%s\n' "mailcow-mysql mailcow_mysql" "redis redis_data"; fi
+  if copies mails; then printf '%s\n' "dovecot vmail" "dovecot mail_crypt"; fi
+}
+
+# volumes_to_copy <directory of the environment>, those that exist in the source and are used here
+volumes_to_copy() {
+  active=$(compose_in "$1" config --services)
+  if ! echo "$active" | grep -qxF mailcow-mysql; then active=$(echo "$active" | grep -vxF redis); fi
+  service_volumes | while read -r service volume; do
+    if echo "$active" | grep -qxF "$service" &&
+      docker volume inspect "${source_project}_$volume" >/dev/null 2>&1; then
+      echo "$service" "$volume"
+    fi
+  done
+}
+
+# transfer_volumes <directory of the environment> <lines of volumes_to_copy>. While a service is paused, its files do
+# not change, so each database starts like after a power failure
+transfer_volumes() {
+  services=$(echo "$2" | cut -d ' ' -f 1 | sort -u)
+  copy_name=$project-copy-volumes
+  paused=
+  trap 'docker rm -f "$copy_name" >/dev/null 2>&1 || :; [ -z "$paused" ] || docker unpause $paused >/dev/null' EXIT
+  trap 'exit 143' INT TERM HUP
+  docker rm -f "$copy_name" >/dev/null 2>&1 || :
+  # A setup that somebody killed leaves them paused
+  # shellcheck disable=SC2046,SC2086 # one argument for each container or service
+  {
+    leftover=$(containers_of "$source_project" status=paused $services)
+    [ -z "$leftover" ] || docker unpause $leftover
+    compose_in "$1" create --pull never --no-recreate $services
+    set -- $(containers_of "$source_project" status=running $services)
+  }
+  for container in "$@"; do
+    # Only Redis has this variable. It writes its data only from time to time
+    docker exec "$container" sh -c \
+      '[ -z "${HITOBITO_REDIS_PASSWORD:-}" ] || redis-cli -a "$HITOBITO_REDIS_PASSWORD" save' || :
+    paused="$paused $container"
+    docker pause "$container"
+  done
+  set --
+  for volume in $(echo "$volumes" | cut -d ' ' -f 2); do
+    set -- "$@" --volume "${source_project}_$volume:/source/$volume:ro" --volume "${project}_$volume:/target/$volume"
+  done
+  # In the background, so that a trap does not wait for its end
+  docker run --rm --network none --user root --name "$copy_name" --label "com.docker.compose.project=$project" \
+    --label com.docker.compose.oneoff=True --entrypoint bash "$@" "$IMAGE_PREFIX/rails:$project" -euc '
+      for source in /source/*; do
+        target=/target/${source##*/}
+        find "$target" -mindepth 1 -delete
+        cp -a "$source/." "$target/"
+      done' &
+  wait $!
+}
+
+# copy_service_data <directory of the environment>
+copy_service_data() {
+  if [ "$from" = . ]; then source_project=$(main_project); else source_project=$(source_env_value COMPOSE_PROJECT_NAME); fi
+  volumes=$(volumes_to_copy "$1")
+  [ -n "$volumes" ] || return 0
+  names=$(echo "$volumes" | cut -d ' ' -f 1 | sort -u | paste -sd ' ' -)
+  # shellcheck disable=SC2086 # one argument for each service
+  if [ -n "$(containers_of "$project" status=running $names)$(containers_of "$project" status=exited $names)" ]; then
+    report SKIP "copy of the data of $names: they already ran in this environment"
+  else
+    run_quietly ADD "copy of the data of $names in $from_name" transfer_volumes "$1" "$volumes"
   fi
 }
 
@@ -1748,7 +1944,7 @@ bin=$(CDPATH='' cd "$(dirname "$0")" && /bin/pwd -P)
 . "$bin/../shell/git-lock.sh"
 
 pull=no cache=yes build=yes start=no install_tools=yes requested_offset= worktree= selected=no
-login_person= impersonate_delay= smtp_server= with= mail_accounts= mail_quota= requested_from= db_from= seed_data=no
+login_person= impersonate_delay= smtp_server= with= mail_accounts= mail_quota= copy= requested_from= db_from= seed_data=no
 env_file=.env docker_files=.
 while [ $# -gt 0 ]; do
   # Read --option=value like --option value
@@ -1807,7 +2003,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --with)
-      [ -n "${2:-}" ] || fail "--with needs names of components or none, see --help"
+      [ -n "${2:-}" ] || fail "--with needs names of components, all or none, see --help"
       check_components "$2"
       with=${with:+$with,}$2
       shift
@@ -1820,10 +2016,16 @@ while [ $# -gt 0 ]; do
       ;;
     --mail-quota)
       case "${2:-}" in
-        none) mail_quota=0 ;;
-        "" | *[!0-9]* | 0?* | ???????*) fail "--mail-quota needs a number of MB up to 999999, or none" ;;
+        none | default) mail_quota=$2 ;;
+        "" | *[!0-9]* | 0* | ???????*) fail "--mail-quota needs a number of MB up to 999999, none or default" ;;
         *) mail_quota=$2 ;;
       esac
+      shift
+      ;;
+    --copy)
+      [ -n "${2:-}" ] || fail "--copy needs parts of an environment, all or none, see --help"
+      check_copy "$2"
+      copy=${copy:+$copy,}$2
       shift
       ;;
     --from)
@@ -1883,6 +2085,7 @@ fi
 case ",$with," in
   ,none, | ,,) ;;
   *,none,*) fail "--with=none does not fit together with other components" ;;
+  *,all,*) with=$(echo "$OPTIONAL_COMPONENTS" | tr ' ' ',') ;;
 esac
 if [ -n "$with" ]; then
   [ $build = yes ] || fail "--no-build does not fit together with --with"
@@ -1898,6 +2101,7 @@ if [ -n "$worktree" ] && [ "$requested_offset" = 0 ]; then
     "Use --worktree=main"
 fi
 
+[ -z "$copy" ] || [ -n "$worktree" ] || fail "--copy is only for a new worktree"
 command -v git >/dev/null 2>&1 || fail "git is not installed"
 check_db_source
 
@@ -1941,7 +2145,7 @@ if [ -e "$SCRIPTS/.git" ]; then
 else
   clone "$SCRIPTS_URL" "$SCRIPTS_COMITISH" "$SCRIPTS"
 fi
-set_mail_settings "$SCRIPTS"
+set_accounts "$SCRIPTS"
 warn_about_production_config "$SCRIPTS"
 write_scripts_config "$SCRIPTS" localhost
 set_up_venv "$SCRIPTS" .venv
@@ -1965,7 +2169,7 @@ if [ $build = yes ]; then
   set_up_docker
 fi
 
-record_generated_files .env .venv "$SCRIPTS/config-dev.worktree.yml" "$WAGON/$SETTINGS"
+record_generated_files .env .venv "$SCRIPTS/config-dev.worktree.yml" "$WAGON/$SETTINGS" docker/accounts.json
 compare_smtp_server_of_app .
 start_app "$PWD" localhost main
 echo "See README.md for the next steps"

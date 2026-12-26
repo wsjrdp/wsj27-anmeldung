@@ -44,7 +44,10 @@ selected_components() {
           ($env["DEV_" + (.group | ascii_upcase | gsub("-"; "_"))] // "") as $choice
           | if $choice == "" then .default == true else $choice == $component end
         else error("\($component): unknown selection \(.selection)") end;
+      def with_env($component):
+        gsub("\\$\\{(?<variable>\\w+)\\}"; $env[.variable] // error("\($component): \(.variable) is not in .env. Run: wsj setup"));
       def with_url($component):
+        with_entries(if .key | IN("name", "path", "opened_path") then .value |= with_env($component) else . end) |
         ($env[.port_env] // error("\($component): \(.port_env) is not in .env. Run: wsj setup")) as $port
         | {name, url: "http://\($host):\($port)\(.path)", port: ($port | tonumber)} + del(.name, .port_env, .path);
       {

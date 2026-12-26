@@ -44,9 +44,13 @@ the first free number.
   --from <environment>
                     copy this environment: main (the default), wt=<name> or
                     env=<number>. The new branches start at the commits that are
-                    checked out there. The database, the active overrides and
-                    their settings (login bypass, impersonation button) are
-                    copied. Changes that are not committed are not copied
+                    checked out there. The active overrides and their settings
+                    (login bypass, impersonation button) are copied, and the
+                    parts of --copy. Changes that are not committed are not
+                    copied
+  --copy <parts>    what it copies: all, none, or some of app, db,
+                    components, keycloak, mailcow and mails, separated by commas.
+                    Without it, everything except the mails
   --db-from <from>  only the database from another place: prod, wt=<name>,
                     env=<number>, dir=<path> or file=<path>. With none, it gets
                     only the seed data

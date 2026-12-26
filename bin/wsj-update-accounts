@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+#
+# Summary: apply shell/dev-accounts.yml and shell/keycloak-config.yml to Keycloak and Mailcow
+
+set -euo pipefail
+
+own_checkout="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+source "$own_checkout/shell/environment.sh"
+source "$own_checkout/shell/checksums.sh"
+root="$(main_checkout "$own_checkout")"
+accounts_file="$own_checkout/docker/accounts.json"
+
+usage() {
+  cat <<'EOF'
+Usage: wsj update-accounts
+
+Applies shell/dev-accounts.yml and shell/keycloak-config.yml to Keycloak and
+Mailcow of the environment of the current directory: the realm, groups, users,
+domains, mailboxes and aliases. wsj setup does the same.
+
+Files with the same names in $XDG_CONFIG_HOME/wsjrdp_scripts, by default
+~/.config/wsjrdp_scripts, change single values.
+
+It changes only what changed in these files since the last time, and deletes
+nothing. Keycloak starts for some seconds if it does not run. If Mailcow does not
+run, it gets the changes at its next start.
+
+Internal options of wsj setup:
+
+  --write-config    only check the files, write docker/accounts.json and show the
+                    settings for .env
+  --mail-accounts <addresses>
+                    more mailboxes, separated by commas
+  --mail-quota <MB> the limit of the mailboxes without a quota of their own
+EOF
+}
+
+fail() {
+  echo "ERROR $*" >&2
+  exit 1
+}
+
+# tool <name>, the version in .bin, or the one in the PATH
+tool() {
+  if [ -x "$own_checkout/.bin/$1" ]; then echo "$own_checkout/.bin/$1"; else command -v "$1"; fi ||
+    fail "$1 is not installed. Run: wsj install-tools"
+}
+
+# merged_config <file in shell/>, with the values of the user, as JSON
+merged_config() {
+  local files=("$own_checkout/shell/$1") own_values="${XDG_CONFIG_HOME:-$HOME/.config}/wsjrdp_scripts/$1"
+  [ ! -e "$own_values" ] || files+=("$own_values")
+  # shellcheck disable=SC2016 # $file is a variable of yq
+  "$yq" eval-all -o=json '. as $file ireduce ({}; . * $file) | del(.. | select(tag == "!!null"))' "${files[@]}" ||
+    fail "$(printf '%s\n' "${files[@]}" | paste -sd , - | sed 's/,/ or /') is not valid YAML"
+}
+
+write_config() {
+  local accounts keycloak config
+  accounts="$(merged_config dev-accounts.yml)"
+  keycloak="$(merged_config keycloak-config.yml)"
+  config="$("$jq" -n --argjson accounts "$accounts" --argjson keycloak "$keycloak" \
+    --argjson mail_accounts "$("$jq" -cn --arg list "$mail_accounts" '$list | split(",")')" \
+    --argjson mail_quota "${mail_quota:-null}" -f "$own_checkout/docker/accounts.jq" 2>&1)" ||
+    fail "dev-accounts.yml or keycloak-config.yml is not valid: $(sed 's/^jq: error ([^)]*): //' <<<"$config")"
+  # The containers mount this file, so it must stay the same one. The user in the container is different
+  [ "$(cat "$accounts_file" 2>/dev/null)" = "$config" ] || printf '%s\n' "$config" >"$accounts_file"
+  chmod go+r "$accounts_file"
+}
+
+settings() { "$jq" -r '.settings | to_entries[] | "\(.key)=\(.value)"' "$accounts_file"; }
+
+compose() { docker compose --project-directory "$dir" "$@"; }
+
+env_value() { sed -n "s/^$1=//p" "$dir/.env" | tail -n 1; }
+
+uses_component() { [[ ",$(env_value COMPOSE_PROFILES)," == *",$1,"* ]]; }
+
+# start_keycloak, without the app
+start_keycloak() {
+  docker rm -f "$temporary" >/dev/null 2>&1 || true
+  trap 'docker rm -f "$temporary" >/dev/null 2>&1 || true' EXIT
+  trap 'exit 130' INT TERM HUP
+  compose run --detach --no-deps --name "$temporary" --publish 127.0.0.1::8080 keycloak >/dev/null 2>&1 ||
+    fail "Keycloak does not start. Check: docker compose run --rm --no-deps keycloak"
+  container="$temporary"
+  url="http://$(docker port "$container" 8080 | head -n 1)"
+}
+
+wait_for_keycloak() {
+  local try
+  for try in {1..300}; do
+    ! curl --silent --fail --max-time 2 --output /dev/null "$url/realms/master" || return 0
+    sleep 0.2
+  done
+  docker logs --tail 20 "$container" >&2
+  fail "Keycloak does not answer at $url after $((try / 5)) s"
+}
+
+log_in() {
+  token="$(curl --silent --data 'client_id=admin-cli&grant_type=password&username=admin&password=admin' \
+    "$url/realms/master/protocol/openid-connect/token" | "$jq" -r '.access_token // empty')"
+  [ -n "$token" ] ||
+    fail "the login as admin with the password admin does not work in Keycloak, so its realm is not up to date"
+}
+
+# api <method> <path> [json], shows the answer. The status is 1 if the object exists
+api() {
+  local answer status
+  answer="$(curl --silent --show-error --request "$1" --header "Authorization: Bearer $token" \
+    --header 'Content-Type: application/json' ${3:+--data "$3"} --write-out '\n%{http_code}' "$url/admin/realms$2")"
+  status="${answer##*$'\n'}"
+  answer="${answer%$'\n'*}"
+  case "$status" in
+    2??) echo "$answer" ;;
+    409) return 1 ;;
+    *) fail "Keycloak answers $status to $1 ${2%%\?*}: $answer" ;;
+  esac
+}
+
+query() { "$jq" -cr "$@"; }
+
+update_realm() {
+  local realm
+  realm="$(query .realm <<<"$config")"
+  if [ "$(query .realm <<<"$applied")" = "$realm" ]; then
+    return
+  elif api POST "" "$realm" >/dev/null; then
+    echo "ADD   realm $name in Keycloak"
+    # The token has no rights for a realm that is newer
+    log_in
+  else
+    api PUT "/$name" "$(query 'del(.clients, .components, .users)' <<<"$realm")" >/dev/null
+    echo "ADD   settings of the realm $name in Keycloak"
+  fi
+}
+
+add_groups() {
+  local group
+  while read -r group; do
+    ! api POST "/$name/groups" "$group" >/dev/null || echo "ADD   group $(query .name <<<"$group") in Keycloak"
+  done < <(query '.groups[]' <<<"$config")
+}
+
+# id_of <address>. Mailcow remembers the ID of a user, so it must be the same after the deletion of the volume
+id_of() {
+  sha256_lines <<<"$1" | sed -E 's/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*/\1-\2-8\3-8\4-\5/'
+}
+
+encoded() { "$jq" -rn --arg value "$1" '$value | @uri'; }
+
+# find_user <username> <address>
+find_user() {
+  local filter found
+  for filter in "username=$(encoded "$1")" "email=$(encoded "$2")"; do
+    found="$(api GET "/$name/users?exact=true&$filter" | query '.[0] // empty')"
+    [ -z "$found" ] || break
+  done
+  echo "$found"
+}
+
+update_users() {
+  local user address username existing id group
+  while read -r user; do
+    address="$(query .email <<<"$user")"
+    username="$(query .username <<<"$user")"
+    existing="$(find_user "$username" "$address")"
+    if [ -z "$existing" ]; then
+      # Only an import keeps the ID
+      api POST "/$name/partialImport" "$(query --arg id "$(id_of "$address")" \
+        '{ifResourceExists: "FAIL", users: [{id: $id} + .]}' <<<"$user")" >/dev/null ||
+        fail "the user $username exists in Keycloak, but was not found"
+      echo "ADD   user $username in Keycloak"
+    elif ! "$jq" -e --argjson user "$user" 'any(.users[]?; . == $user)' <<<"$applied" >/dev/null; then
+      id="$(query .id <<<"$existing")"
+      api PUT "/$name/users/$id" "$("$jq" -cn --argjson old "$existing" --argjson new "$user" \
+        '$old * ($new | del(.groups, .credentials))')" >/dev/null ||
+        fail "the username $username or the address $address belongs to another user in Keycloak"
+      api PUT "/$name/users/$id/reset-password" "$(query '.credentials[0]' <<<"$user")" >/dev/null
+      while read -r group; do
+        api PUT "/$name/users/$id/groups/$(api GET "/$name/group-by-path$group" | query .id)" >/dev/null
+      done < <(query '.groups[]' <<<"$user")
+      echo "ADD   settings of the user $username in Keycloak"
+    fi
+  done < <(query '.users[]' <<<"$config")
+}
+
+update_keycloak() {
+  local config name applied volume image token url container applied_config=/opt/keycloak/data/wsj-config.json
+  config="$(query .keycloak "$accounts_file")"
+  name="$(query .realm.realm <<<"$config")"
+  # Also for the trap at the end
+  temporary="$(env_value COMPOSE_PROJECT_NAME)-keycloak-setup"
+  volume="$(env_value COMPOSE_PROJECT_NAME)_keycloak"
+  container="$(compose ps --quiet --status running keycloak)"
+  applied=
+  if [ -n "$container" ]; then
+    url="http://127.0.0.1:$(env_value DEV_KEYCLOAK_PORT)"
+    applied="$(docker exec "$container" cat "$applied_config" 2>/dev/null || true)"
+  elif docker volume inspect "$volume" >/dev/null 2>&1; then
+    image="$(compose config --format json | "$jq" -r .services.keycloak.image)"
+    applied="$(docker run --rm --network none --volume "$volume:/data:ro" --entrypoint cat "$image" \
+      "/data/${applied_config##*/}" 2>/dev/null || true)"
+  fi
+  if [ "$applied" = "$config" ]; then
+    echo "OK    the realm $name in Keycloak is up to date"
+    return
+  fi
+  applied="${applied:-null}"
+  [ -n "$container" ] || start_keycloak
+  wait_for_keycloak
+  log_in
+  update_realm
+  add_groups
+  update_users
+  docker exec -i "$container" sh -c "cat >$applied_config" <<<"$config"
+  if [ "$container" = "$temporary" ]; then docker stop "$container" >/dev/null; fi
+}
+
+update_mailcow() {
+  local container output
+  container="$(compose ps --quiet --status running mailcow)"
+  # A container of an older version does not have the file
+  if [ -z "$container" ] || ! docker exec "$container" test -e /accounts.json; then
+    echo "OK    Mailcow gets its domains, mailboxes and aliases at its next start"
+    return
+  fi
+  output="$(docker exec "$container" sh /seed.sh 2>&1)" || {
+    echo "$output"
+    fail "not all changes in Mailcow were possible"
+  }
+  echo "${output:-OK    the domains, mailboxes and aliases in Mailcow are up to date}"
+}
+
+only_write_config=no mail_accounts='' mail_quota='' options_given=no
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --write-config) only_write_config=yes ;;
+    --mail-accounts=*) mail_accounts="${1#*=}" options_given=yes ;;
+    --mail-quota=*) mail_quota="${1#*=}" options_given=yes ;;
+    --mail-accounts) mail_accounts="${2?}" options_given=yes; shift ;;
+    --mail-quota) mail_quota="${2?}" options_given=yes; shift ;;
+    -h | --help) usage; exit ;;
+    *) fail "unknown argument $1, see wsj update-accounts --help" ;;
+  esac
+  shift
+done
+
+jq="$(tool jq)"
+yq="$(tool yq)"
+if [ $options_given = no ] && [ -e "$accounts_file" ]; then
+  mail_accounts="$("$jq" -r '.mail_accounts | join(",")' "$accounts_file")"
+  mail_quota="$("$jq" -r '.mail_quota // empty' "$accounts_file")"
+fi
+write_config
+if [ $only_write_config = yes ]; then
+  settings
+  exit
+fi
+
+dir="$(environment_dir "$root")"
+[ -e "$dir/.env" ] || fail "${dir#"$root"/} has no .env. Run: wsj setup"
+while IFS= read -r setting; do
+  [ "$(env_value "${setting%%=*}")" = "${setting#*=}" ] ||
+    fail "${setting%%=*} in .env does not fit to dev-accounts.yml or keycloak-config.yml. Run: wsj setup && wsj up"
+done < <(settings)
+! uses_component keycloak || update_keycloak
+! uses_component mailcow || update_mailcow
